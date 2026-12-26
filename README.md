@@ -14,6 +14,7 @@
   <img alt="egui 0.36.2" src="https://img.shields.io/badge/egui-0.36.2-FF6B2B?style=flat-square">
   <img alt="Administrador" src="https://img.shields.io/badge/manifesto-requireAdministrator-B45309?style=flat-square">
   <a href="https://github.com/w32x"><img alt="GitHub w32x" src="https://img.shields.io/badge/GitHub-w32x-181717?style=flat-square&logo=github&logoColor=white"></a>
+  <a href="https://github.com/w32x/WinBoot/stargazers"><img alt="Estrelas no GitHub" src="https://img.shields.io/github/stars/w32x/WinBoot?style=flat-square&label=estrelas&color=FF6B2B&logo=github&logoColor=white"></a>
 </p>
 
 ## O que é
