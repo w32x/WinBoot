@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/winboot-256.png" width="112" alt="Ícone do WinBoot">
+  <img src="assets/winboot-256.png" width="112" alt="Ícone do WinBoot: disco rígido laranja em quadrado escuro">
 </p>
 
 <h1 align="center">WinBoot</h1>
@@ -81,4 +81,10 @@ WinBoot/
 └─ Cargo.toml
 ```
 
-<p align="center">Feito por <a href="https://github.com/w32x">@w32x</a></p>
+## English
+
+WinBoot is a native Windows 11 tool in Rust and egui that creates WinPE boot or recovery drives, installs Windows 11 in dual-boot on another partition and runs the ISO setup to upgrade the current install, calling diskpart, DISM, 7-Zip and bcdedit directly from the binary. The manifest requires Administrator because those tools need UAC. See the Portuguese sections above for the full details.
+
+<p align="center">Feito por <a href="https://github.com/w32x">@w32x</a> · outros apps: <a href="https://github.com/w32x/ThermalStrike">ThermalStrike</a> · <a href="https://github.com/w32x/ByteClean">ByteClean</a> · <a href="https://github.com/w32x/OptiScaler">OptiScaler</a> · <a href="https://github.com/w32x/WinBoot">WinBoot</a></p>
+
+<p align="center">Se este app te poupou tempo, deixa uma estrela no repositório: <a href="https://github.com/w32x/WinBoot/stargazers">github.com/w32x/WinBoot</a>.</p>
