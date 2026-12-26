@@ -1,0 +1,38 @@
+# idioma: TOML, arquivo: Cargo.toml, alvo: Rust egui/eframe 0.36.2 / Windows 11 x64
+[package]
+name = "winboot"
+version = "1.1.0"
+edition = "2021"
+description = "WinBoot - unidade de boot, dual-boot e atualizacao do Windows em Rust/egui"
+publish = false
+
+[lib]
+name = "winboot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "WinBoot"
+path = "src/main.rs"
+
+[dependencies]
+egui = "0.36.2"
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "accesskit", "links"] }
+egui_extras = { version = "0.36.2", default-features = false, features = ["svg"] }
+rfd = { version = "0.18", default-features = false }
+
+[build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+[profile.release]
+lto = false
+codegen-units = 16
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[workspace]
