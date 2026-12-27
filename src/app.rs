@@ -71,7 +71,7 @@ impl Secao {
             Self::Criar => &[
                 "Reduz, formata em NTFS e atribui letra via diskpart.",
                 "Extrai a ISO e as ferramentas DISM com 7-Zip.",
-                "Grava unattend.xml e registra a entrada RAMDISK no BCD.",
+                "Grava Autounattend.xml e registra a entrada RAMDISK no BCD.",
             ],
             Self::Dual => &[
                 "Monta ISOs e localiza install.wim, install.esd ou install.swm.",

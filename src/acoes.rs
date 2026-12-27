@@ -145,10 +145,14 @@ fn informacoes_imagem(caminho: &Path) -> (String, String) {
     (versao, arquitetura)
 }
 
+/// O Windows Setup só lê `Autounattend.xml` na raiz da mídia. Grava com esse
+/// nome tanto o XML gerado quanto o escolhido na interface.
+const AUTOUNATTEND: &str = "Autounattend.xml";
+
 /// Grava o XML do usuário por último: a ISO já foi extraída e nada mais o sobrescreve.
 fn copiar_unattend(letra: &str, origem: Option<&str>) -> Resultado<()> {
     if let Some(caminho) = origem {
-        let destino = format!("{}\\unattend.xml", letra);
+        let destino = format!("{}\\{}", letra, AUTOUNATTEND);
         fs::copy(caminho, &destino)
             .map_err(|erro| format!("unattend personalizado: {}", erro))?;
     }
@@ -156,6 +160,11 @@ fn copiar_unattend(letra: &str, origem: Option<&str>) -> Resultado<()> {
 }
 
 fn gravar_unattend(letra: &str, arquitetura: &str) -> Resultado<()> {
+    let arco = match arquitetura.trim().to_ascii_lowercase().as_str() {
+        "x86" => "x86",
+        "" if cfg!(target_arch = "x86") => "x86",
+        _ => "amd64",
+    };
     let xml = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
@@ -180,10 +189,26 @@ fn gravar_unattend(letra: &str, arquitetura: &str) -> Resultado<()> {
   </settings>
 </unattend>
 "#,
-        if arquitetura == "x64" { "amd64" } else { "x86" }
+        arco
     );
-    fs::write(format!("{}\\unattend.xml", letra), xml)
-        .map_err(|erro| format!("unattend.xml: {}", erro))
+    fs::write(format!("{}\\{}", letra, AUTOUNATTEND), xml)
+        .map_err(|erro| format!("{}: {}", AUTOUNATTEND, erro))
+}
+
+/// Valor do elemento `device`/`osdevice` para o boot por RAMDISK, no formato
+/// de `winboot.cmd`: `[E:]\sources\boot.wim,{ramdiskoptions}` (um único
+/// sufixo, sem repetir `{ramdiskoptions}`).
+fn ramdisk_de(letra: &str) -> String {
+    format!("[{}]\\sources\\boot.wim,{{ramdiskoptions}}", letra)
+}
+
+/// Descrição da entrada de boot, igual à do `winboot.cmd`.
+fn descricao_bcd(modo: &str) -> &'static str {
+    if modo == "R" {
+        "Imagem de Recuperação"
+    } else {
+        "Instalação do Windows"
+    }
 }
 
 fn extrair(sete: &Path, arquivo: &Path, destino: &str) -> Resultado<()> {
@@ -204,9 +229,11 @@ fn extrair(sete: &Path, arquivo: &Path, destino: &str) -> Resultado<()> {
 }
 
 fn configurar_bcd_ramdisk(letra: &str, nome: &str) -> Resultado<String> {
+    // {ramdiskoptions} costuma já existir de execuções anteriores; nesse caso
+    // /create falha e os /set abaixo redefinem os dois valores.
     let _ = executar(
         "bcdedit",
-        &["-create".into(), "{ramdiskoptions}".into(), "/d".into(), nome.into()],
+        &["/create".into(), "{ramdiskoptions}".into(), "/d".into(), nome.into()],
     );
     executar(
         "bcdedit",
@@ -228,22 +255,29 @@ fn configurar_bcd_ramdisk(letra: &str, nome: &str) -> Resultado<String> {
     )?;
     let saida = executar(
         "bcdedit",
-        &["-create".into(), "/d".into(), nome.into(), "/application".into(), "OSLOADER".into()],
+        &["/create".into(), "/d".into(), nome.into(), "/application".into(), "OSLOADER".into()],
     )?;
     let identificador = guid(&saida)?;
-    let ramdisk = format!("[{}]\\sources\\boot.wim,{{ramdiskoptions}}", letra);
-    for (chave, valor) in [
-        ("device", format!("ramdisk={},{{ramdiskoptions}}", ramdisk)),
-        ("path", format!("\\Windows\\System32\\{}", firmware())),
-        ("osdevice", format!("ramdisk={},{{ramdiskoptions}}", ramdisk)),
-        ("systemroot", r"\Windows".into()),
-        ("winpe", "yes".into()),
-        ("detecthal", "yes".into()),
-    ] {
-        executar("bcdedit", &["/set".into(), identificador.clone(), chave.into(), valor])?;
+    let resultado = (|| -> Resultado<()> {
+        for (chave, valor) in [
+            ("device", format!("ramdisk={}", ramdisk_de(letra))),
+            ("path", format!("\\Windows\\System32\\{}", firmware())),
+            ("osdevice", format!("ramdisk={}", ramdisk_de(letra))),
+            ("systemroot", r"\Windows".into()),
+            ("winpe", "yes".into()),
+            ("detecthal", "yes".into()),
+        ] {
+            executar("bcdedit", &["/set".into(), identificador.clone(), chave.into(), valor])?;
+        }
+        executar("bcdedit", &["/displayorder".into(), identificador.clone(), "/addlast".into()])?;
+        executar("bcdedit", &["/timeout".into(), "30".into()])?;
+        Ok(())
+    })();
+    if let Err(erro) = resultado {
+        // Não deixa entrada OSLOADER pela metade no BCD se algum /set falhar.
+        let _ = executar("bcdedit", &["/delete".into(), identificador.clone(), "/f".into()]);
+        return Err(erro);
     }
-    executar("bcdedit", &["/displayorder".into(), identificador.clone(), "/addlast".into()])?;
-    executar("bcdedit", &["/timeout".into(), "30".into()])?;
     Ok(identificador)
 }
 
@@ -295,6 +329,14 @@ pub fn criar(modo: &str, particao: &str, iso: &str, unattend: Option<&str>) -> R
     )
     .map_err(|erro| format!("ei.cfg: {}", erro))?;
 
+    let boot_wim = PathBuf::from(format!("{}\\sources\\boot.wim", letra));
+    if !boot_wim.is_file() {
+        return Err(format!(
+            "imagem sem sources\\boot.wim em {}: ISO não suportada ou extração incompleta",
+            letra
+        ));
+    }
+
     if let Some(caminho) = &imagem_instalacao {
         let (versao, arquitetura) = informacoes_imagem(caminho);
         gravar_unattend(&letra, &arquitetura)?;
@@ -304,7 +346,7 @@ pub fn criar(modo: &str, particao: &str, iso: &str, unattend: Option<&str>) -> R
     }
     copiar_unattend(&letra, unattend)?;
 
-    let identificador = configurar_bcd_ramdisk(&letra, "WinBoot")?;
+    let identificador = configurar_bcd_ramdisk(&letra, descricao_bcd(modo))?;
     Ok(format!(
         "Unidade {} preparada. Entrada BCD {} registrada.",
         letra, identificador
@@ -474,4 +516,29 @@ pub fn atualizar(iso: &str) -> Resultado<String> {
     })();
     desmontar_iso(Path::new(imagem));
     resultado
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn ramdisk_igual_ao_cmd() {
+        let valor = ramdisk_de("E:");
+        assert_eq!(valor, r"[E:]\sources\boot.wim,{ramdiskoptions}");
+        assert_eq!(valor.matches("{ramdiskoptions}").count(), 1);
+    }
+
+    #[test]
+    fn descricao_segue_o_modo() {
+        assert_eq!(descricao_bcd("R"), "Imagem de Recuperação");
+        assert_eq!(descricao_bcd("I"), "Instalação do Windows");
+        assert_eq!(descricao_bcd("A"), "Instalação do Windows");
+    }
+
+    #[test]
+    fn unidade_normaliza_letra() {
+        assert_eq!(unidade("c:\\"), "C:");
+        assert_eq!(unidade("E:"), "E:");
+    }
 }
