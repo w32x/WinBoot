@@ -197,6 +197,12 @@ enum Acao {
     EscolherUnattend,
 }
 
+#[derive(Default)]
+struct EstadoSeletor {
+    aberto: bool,
+    rolagem: f32,
+}
+
 pub struct WinBootApp {
     secao: Secao,
     modo: Modo,
@@ -205,6 +211,10 @@ pub struct WinBootApp {
     unattend: String,
     aviso: Option<Aviso>,
     trabalho: Option<Receiver<Result<String, String>>>,
+    seletor: EstadoSeletor,
+    discos: Option<Vec<acoes::Volume>>,
+    discos_erro: Option<String>,
+    discos_rx: Option<Receiver<Result<Vec<acoes::Volume>, String>>>,
 }
 
 impl WinBootApp {
@@ -217,17 +227,10 @@ impl WinBootApp {
             unattend: String::new(),
             aviso: None,
             trabalho: None,
-        }
-    }
-
-    fn unidade(caminho: &Path) -> String {
-        let texto = caminho.to_string_lossy();
-        let mut caracteres = texto.chars();
-        match (caracteres.next(), caracteres.next()) {
-            (Some(letra), Some(':')) if letra.is_ascii_alphabetic() => {
-                format!("{}:", letra.to_ascii_uppercase())
-            }
-            _ => texto.trim_end_matches('\\').to_string(),
+            seletor: EstadoSeletor::default(),
+            discos: None,
+            discos_erro: None,
+            discos_rx: None,
         }
     }
 
@@ -241,13 +244,58 @@ impl WinBootApp {
             .unwrap_or_else(|| caminho.to_string())
     }
 
-    fn escolher_particao(&mut self) {
-        if let Some(caminho) = rfd::FileDialog::new()
-            .set_title("Selecione a partição")
-            .pick_folder()
-        {
-            self.particao = Self::unidade(&caminho);
-            self.aviso = None;
+    /// Consulta os volumes fixos em segundo plano; o seletor atualiza ao chegar.
+    fn carregar_discos(&mut self) {
+        if self.discos_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            let _ = tx.send(acoes::listar_volumes());
+        });
+        self.discos_rx = Some(rx);
+        self.discos_erro = None;
+    }
+
+    fn abrir_seletor_discos(&mut self) {
+        self.seletor.aberto = true;
+        self.seletor.rolagem = 0.0;
+        self.aviso = None;
+        self.carregar_discos();
+    }
+
+    fn recarregar_discos(&mut self) {
+        self.discos_rx = None;
+        self.discos = None;
+        self.discos_erro = None;
+        self.carregar_discos();
+    }
+
+    fn tarefas_discos(&mut self, ctx: &egui::Context) {
+        let estado = match self.discos_rx.as_ref() {
+            None => return,
+            Some(rx) => rx.try_recv(),
+        };
+        match estado {
+            Ok(resultado) => {
+                self.discos_rx = None;
+                match resultado {
+                    Ok(volumes) => {
+                        self.discos = Some(volumes);
+                        self.discos_erro = None;
+                    }
+                    Err(erro) => {
+                        self.discos_erro = Some(erro);
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.discos_rx = None;
+                self.discos_erro = Some("A consulta de discos não respondeu.".into());
+            }
         }
     }
 
@@ -344,6 +392,50 @@ impl WinBootApp {
         }
     }
 
+    fn linha_particao(&self) -> LinhaCampo {
+        let volume = self
+            .discos
+            .as_ref()
+            .and_then(|volumes| volumes.iter().find(|vol| vol.letra == self.particao));
+        let (valor, dica) = match volume {
+            Some(vol) => {
+                let rotulo = if vol.rotulo.is_empty() {
+                    "Sem rótulo".to_string()
+                } else {
+                    vol.rotulo.clone()
+                };
+                let valor = format!("{}  {}  {}", vol.letra, rotulo, gb_curto(vol.total_bytes));
+                let mut partes = vec![format!("{} · {}", vol.letra, rotulo)];
+                if !vol.sistema_arquivos.is_empty() {
+                    partes.push(vol.sistema_arquivos.clone());
+                }
+                if let Some(numero) = vol.disco_numero {
+                    let modelo = if vol.disco_modelo.is_empty() {
+                        format!("Disco {}", numero)
+                    } else {
+                        format!("Disco {} · {}", numero, vol.disco_modelo)
+                    };
+                    partes.push(modelo);
+                }
+                partes.push(format!(
+                    "{} livres de {}",
+                    gb_curto(vol.livre_bytes),
+                    gb_curto(vol.total_bytes)
+                ));
+                (valor, partes.join(" · "))
+            }
+            None => (self.particao.clone(), self.particao.clone()),
+        };
+        LinhaCampo {
+            glifo: Glifo::Disco,
+            rotulo: "DISCO / PARTIÇÃO",
+            valor,
+            vazio: "—",
+            dica,
+            tipo: TipoCampo::Particao,
+        }
+    }
+
     fn linhas(&self, secao: Secao) -> Vec<LinhaCampo> {
         let mut linhas = Vec::new();
         if secao == Secao::Criar {
@@ -357,14 +449,7 @@ impl WinBootApp {
             });
         }
         if secao == Secao::Criar || secao == Secao::Dual {
-            linhas.push(LinhaCampo {
-                glifo: Glifo::Pasta,
-                rotulo: "DISCO / PARTIÇÃO",
-                valor: self.particao.clone(),
-                vazio: "—",
-                dica: self.particao.clone(),
-                tipo: TipoCampo::Particao,
-            });
+            linhas.push(self.linha_particao());
         }
         linhas.push(LinhaCampo {
             glifo: if secao == Secao::Atualizar {
@@ -761,7 +846,7 @@ impl WinBootApp {
         }
         match acao {
             Some(Acao::Modo(modo)) => self.modo = modo,
-            Some(Acao::EscolherParticao) => self.escolher_particao(),
+            Some(Acao::EscolherParticao) => self.abrir_seletor_discos(),
             Some(Acao::EscolherImagem) => self.escolher_imagem(),
             Some(Acao::EscolherUnattend) => self.escolher_unattend(),
             None => {}
@@ -838,6 +923,419 @@ impl WinBootApp {
         self.desenhar_status(ui, area, largura_status);
     }
 
+    // ---------------------------------------------------------------- seletor de discos
+
+    fn desenhar_seletor(&mut self, ctx: &egui::Context) {
+        if !self.seletor.aberto {
+            return;
+        }
+        let tela = ctx.content_rect();
+        let volumes = self.discos.clone();
+        let erro = self.discos_erro.clone();
+        let atual = self.particao.clone();
+        let mut rolagem = self.seletor.rolagem;
+        let mut fechar = false;
+        let mut escolha: Option<String> = None;
+        let mut atualizar = false;
+
+        const PAD: f32 = 22.0;
+        const ALT_ITEM: f32 = 64.0;
+        const GAP_ITEM: f32 = 6.0;
+        const ALT_RODAPE: f32 = 32.0;
+
+        let largura = 580.0_f32.min((tela.width() - 48.0).max(320.0));
+        let largura_interna = largura - PAD * 2.0;
+        let painter_medida = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("winboot-seletor-medida"),
+        ));
+        let g_titulo = painter_medida.layout_no_wrap(
+            "Selecionar disco".into(),
+            display(19.0),
+            rotulo(),
+        );
+        let g_sub = painter_medida.layout(
+            "Volumes fixos detectados neste computador. Escolha a partição usada na operação."
+                .into(),
+            regular(12.5),
+            rotulo_secundario(),
+            largura_interna,
+        );
+
+        // A lista rola dentro da própria área quando os volumes não cabem na janela.
+        let n_volumes = volumes.as_ref().map(|v| v.len()).unwrap_or(0);
+        let conteudo_lista = if n_volumes > 0 {
+            n_volumes as f32 * ALT_ITEM + (n_volumes - 1) as f32 * GAP_ITEM
+        } else {
+            0.0
+        };
+        let altura_lista_max = (tela.height() - 236.0).max(ALT_ITEM);
+        let altura_lista = if n_volumes > 0 {
+            conteudo_lista.min(altura_lista_max)
+        } else {
+            38.0
+        };
+        let altura = PAD
+            + g_titulo.size().y
+            + 4.0
+            + g_sub.size().y
+            + 12.0
+            + altura_lista
+            + 12.0
+            + ALT_RODAPE
+            + PAD;
+        let x_min = tela.left() + 8.0;
+        let x_max = (tela.right() - largura - 8.0).max(x_min);
+        let y_min = tela.top() + 8.0;
+        let y_max = (tela.bottom() - altura - 8.0).max(y_min);
+        let pos = egui::pos2(
+            (tela.center().x - largura / 2.0).clamp(x_min, x_max),
+            (tela.center().y - altura / 2.0).clamp(y_min, y_max),
+        );
+
+        // Véu: escurece o fundo e absorve o clique fora do painel.
+        egui::Area::new(egui::Id::new("winboot-seletor-veu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(tela.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(tela.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
+                if resp.clicked() {
+                    fechar = true;
+                }
+            });
+
+        egui::Area::new(egui::Id::new("winboot-seletor"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(largura, altura), Sense::hover());
+                // Registrado antes dos itens: absorve cliques no painel sem vazar para o véu.
+                ui.interact(rect, ui.id().with("painel-fundo"), Sense::click());
+                let painter = ui.painter().clone();
+                painter.rect_filled(rect, 16, Color32::from_rgb(0x17, 0x15, 0x13));
+                painter.rect_stroke(rect, 16, Stroke::new(1.0, separador()), StrokeKind::Inside);
+
+                let left = rect.left() + PAD;
+                let mut y = rect.top() + PAD;
+                painter.galley(egui::pos2(left, y), g_titulo.clone(), rotulo());
+                y += g_titulo.size().y + 4.0;
+                painter.galley(egui::pos2(left, y), g_sub.clone(), rotulo_secundario());
+                y += g_sub.size().y + 12.0;
+
+                let rect_lista = Rect::from_min_size(
+                    egui::pos2(left, y),
+                    Vec2::new(largura_interna, altura_lista),
+                );
+
+                match &volumes {
+                    Some(vols) if !vols.is_empty() => {
+                        let rolagem_max = (conteudo_lista - altura_lista).max(0.0);
+                        let sobre_lista = ctx
+                            .input(|i| i.pointer.hover_pos())
+                            .map(|p| rect_lista.contains(p))
+                            .unwrap_or(false);
+                        if sobre_lista && rolagem_max > 0.0 {
+                            let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                            if delta.abs() > 0.25 {
+                                rolagem = (rolagem - delta).clamp(0.0, rolagem_max);
+                            }
+                        }
+                        let painter_lista = ui.painter().with_clip_rect(rect_lista);
+                        let mut y_item = rect_lista.top() - rolagem;
+                        for (indice, vol) in vols.iter().enumerate() {
+                            let rect_item = Rect::from_min_size(
+                                egui::pos2(left, y_item),
+                                Vec2::new(largura_interna, ALT_ITEM),
+                            );
+                            if rect_item.bottom() > rect_lista.top()
+                                && rect_item.top() < rect_lista.bottom()
+                            {
+                                let id_item = ui.id().with(("disco-item", indice));
+                                let resp = ui
+                                    .interact(
+                                        rect_item.intersect(rect_lista),
+                                        id_item,
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                let selecionado = atual == vol.letra;
+                                let sobre = resp.hovered();
+                                if ui.is_rect_visible(rect_item) {
+                                    let fundo = if selecionado {
+                                        tint(amarelo(), 0.10)
+                                    } else if sobre {
+                                        pressionado()
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    painter_lista.rect_filled(rect_item, 10, fundo);
+                                    painter_lista.rect_stroke(
+                                        rect_item,
+                                        10,
+                                        Stroke::new(
+                                            1.0,
+                                            if selecionado {
+                                                tint(amarelo(), 0.65)
+                                            } else if sobre {
+                                                separador()
+                                            } else {
+                                                tint(separador(), 0.55)
+                                            },
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+
+                                    let cor_letra =
+                                        if selecionado { amarelo() } else { rotulo() };
+                                    let g_letra = painter_lista.layout_no_wrap(
+                                        vol.letra.clone(),
+                                        display(22.0),
+                                        cor_letra,
+                                    );
+                                    painter_lista.galley(
+                                        egui::pos2(
+                                            rect_item.left() + 14.0,
+                                            rect_item.center().y - centro_visual(&g_letra),
+                                        ),
+                                        g_letra,
+                                        cor_letra,
+                                    );
+
+                                    let x = rect_item.left() + 72.0;
+                                    let direita = rect_item.right() - 14.0;
+
+                                    let nome = if vol.rotulo.is_empty() {
+                                        "Sem rótulo".to_string()
+                                    } else {
+                                        vol.rotulo.clone()
+                                    };
+                                    let cor_nome = if vol.rotulo.is_empty() {
+                                        rotulo_secundario()
+                                    } else {
+                                        rotulo()
+                                    };
+                                    let g_nome = texto_truncado(
+                                        &painter_lista,
+                                        &nome,
+                                        semibold(14.0),
+                                        cor_nome,
+                                        direita - x - if vol.sistema { 104.0 } else { 30.0 },
+                                    );
+                                    let y1 = rect_item.top() + 9.0;
+                                    painter_lista.galley(
+                                        egui::pos2(x, y1),
+                                        g_nome.clone(),
+                                        cor_nome,
+                                    );
+                                    if vol.sistema {
+                                        let g_selo = painter_lista.layout_no_wrap(
+                                            "SISTEMA".into(),
+                                            mono_bold(9.5),
+                                            amarelo(),
+                                        );
+                                        let px = x + g_nome.size().x + 10.0;
+                                        let selo = Rect::from_min_size(
+                                            egui::pos2(px, y1 + 3.0),
+                                            Vec2::new(g_selo.size().x + 12.0, 15.0),
+                                        );
+                                        painter_lista.rect_filled(selo, 5, tint(amarelo(), 0.16));
+                                        painter_lista.galley(
+                                            egui::pos2(
+                                                selo.left() + 6.0,
+                                                selo.center().y - centro_visual(&g_selo),
+                                            ),
+                                            g_selo,
+                                            amarelo(),
+                                        );
+                                    }
+                                    if selecionado && rect_lista.contains_rect(rect_item) {
+                                        let alvo = Rect::from_min_size(
+                                            egui::pos2(direita - 16.0, y1 + 2.0),
+                                            Vec2::splat(16.0),
+                                        );
+                                        icones::glifo(ui, alvo, Glifo::Check, 16.0, amarelo());
+                                    }
+
+                                    let mut origem: Vec<String> = Vec::new();
+                                    if let Some(numero) = vol.disco_numero {
+                                        origem.push(format!("Disco {}", numero));
+                                    }
+                                    if !vol.disco_modelo.is_empty() {
+                                        origem.push(vol.disco_modelo.clone());
+                                    }
+                                    if !vol.sistema_arquivos.is_empty() {
+                                        origem.push(vol.sistema_arquivos.clone());
+                                    }
+                                    let origem = origem.join(" · ");
+                                    let g_origem = texto_truncado(
+                                        &painter_lista,
+                                        &origem,
+                                        mono(11.0),
+                                        rotulo_secundario(),
+                                        direita - x,
+                                    );
+                                    let y2 = y1 + 22.0;
+                                    painter_lista.galley(
+                                        egui::pos2(x, y2),
+                                        g_origem,
+                                        rotulo_secundario(),
+                                    );
+
+                                    let y3 = y2 + 20.0;
+                                    let g_livre = painter_lista.layout_no_wrap(
+                                        format!(
+                                            "{} livres de {}",
+                                            gb_curto(vol.livre_bytes),
+                                            gb_curto(vol.total_bytes)
+                                        ),
+                                        regular(11.5),
+                                        rotulo_secundario(),
+                                    );
+                                    let larg_barra =
+                                        (direita - x - g_livre.size().x - 12.0).max(60.0);
+                                    let pista = Rect::from_min_size(
+                                        egui::pos2(x, y3),
+                                        Vec2::new(larg_barra, 5.0),
+                                    );
+                                    painter_lista.rect_filled(pista, 2.5, separador());
+                                    let uso = vol.uso().clamp(0.0, 1.0);
+                                    if uso > 0.0 {
+                                        let barra = Rect::from_min_size(
+                                            pista.min,
+                                            Vec2::new((larg_barra * uso).max(2.0), 5.0),
+                                        );
+                                        let cor_barra = if uso >= 0.90 {
+                                            magenta()
+                                        } else if uso >= 0.75 {
+                                            laranja()
+                                        } else {
+                                            amarelo()
+                                        };
+                                        painter_lista.rect_filled(barra, 2.5, cor_barra);
+                                    }
+                                    painter_lista.galley(
+                                        egui::pos2(
+                                            pista.right() + 12.0,
+                                            pista.center().y - centro_visual(&g_livre),
+                                        ),
+                                        g_livre,
+                                        rotulo_secundario(),
+                                    );
+                                }
+                                if resp.clicked() {
+                                    escolha = Some(vol.letra.clone());
+                                }
+                            }
+                            y_item += ALT_ITEM + GAP_ITEM;
+                        }
+
+                        // Barra de rolagem fina quando a lista não cabe.
+                        if rolagem_max > 0.0 {
+                            let trilho = Rect::from_min_size(
+                                egui::pos2(rect_lista.right() - 4.0, rect_lista.top()),
+                                Vec2::new(3.0, rect_lista.height()),
+                            );
+                            let polegar = (rect_lista.height() * altura_lista / conteudo_lista)
+                                .clamp(24.0, rect_lista.height());
+                            let curso = rect_lista.height() - polegar;
+                            let topo = rect_lista.top()
+                                + curso * (rolagem / rolagem_max).clamp(0.0, 1.0);
+                            painter_lista.rect_filled(trilho, 1.5, tint(separador(), 0.5));
+                            painter_lista.rect_filled(
+                                Rect::from_min_size(
+                                    egui::pos2(trilho.left(), topo),
+                                    Vec2::new(3.0, polegar),
+                                ),
+                                1.5,
+                                rotulo_terciario(),
+                            );
+                        }
+                    }
+                    _ => {
+                        let (texto, cor) = match (&volumes, &erro) {
+                            (_, Some(msg)) => (
+                                format!("Não foi possível listar os discos: {}", msg.trim()),
+                                magenta(),
+                            ),
+                            (Some(_), None) => (
+                                "Nenhum volume fixo com letra encontrado.".to_string(),
+                                rotulo_secundario(),
+                            ),
+                            (None, None) => {
+                                let tempo = ctx.input(|i| i.time);
+                                let pontos = 1 + (tempo * 2.5) as usize % 3;
+                                (
+                                    format!("Procurando discos{}", ".".repeat(pontos)),
+                                    rotulo_secundario(),
+                                )
+                            }
+                        };
+                        let g = painter_medida.layout(texto, regular(12.5), cor, largura_interna);
+                        painter.galley(egui::pos2(left, rect_lista.top() + 4.0), g, cor);
+                    }
+                }
+
+                // Rodapé: ações à direita, dica à esquerda.
+                let y_rod = rect.bottom() - PAD - ALT_RODAPE;
+                let lb_fechar = componentes::largura_botao_pequeno(ui, "FECHAR");
+                let rect_fechar = Rect::from_min_size(
+                    egui::pos2(rect.right() - PAD - lb_fechar, y_rod),
+                    Vec2::new(lb_fechar, 30.0),
+                );
+                if componentes::botao_em(
+                    ui,
+                    rect_fechar,
+                    ui.id().with("seletor-fechar"),
+                    "FECHAR",
+                    TipoBotao::Secundario,
+                    true,
+                )
+                .clicked()
+                {
+                    fechar = true;
+                }
+                let lb_atualizar = componentes::largura_botao_pequeno(ui, "ATUALIZAR");
+                let rect_atualizar = Rect::from_min_size(
+                    egui::pos2(rect_fechar.left() - 8.0 - lb_atualizar, y_rod),
+                    Vec2::new(lb_atualizar, 30.0),
+                );
+                if componentes::botao_em(
+                    ui,
+                    rect_atualizar,
+                    ui.id().with("seletor-atualizar"),
+                    "ATUALIZAR",
+                    TipoBotao::Secundario,
+                    true,
+                )
+                .clicked()
+                {
+                    atualizar = true;
+                }
+                let g_dica =
+                    painter.layout_no_wrap("Esc fecha".into(), regular(11.0), rotulo_terciario());
+                painter.galley(
+                    egui::pos2(rect.left() + PAD, y_rod + 15.0 - centro_visual(&g_dica)),
+                    g_dica,
+                    rotulo_terciario(),
+                );
+            });
+
+        self.seletor.rolagem = rolagem;
+        if atualizar {
+            self.recarregar_discos();
+        }
+        if fechar {
+            self.seletor.aberto = false;
+        }
+        if let Some(letra) = escolha {
+            self.particao = letra;
+            self.seletor.aberto = false;
+            self.aviso = None;
+        }
+    }
+
     fn desenhar_status(&self, ui: &mut Ui, area: Rect, largura_max: f32) {
         let Some(aviso) = &self.aviso else { return };
         let painter = ui.painter().clone();
@@ -860,6 +1358,16 @@ impl WinBootApp {
     }
 }
 
+/// Formata bytes em GiB no padrão curto ("476 GB", "14,4 GB").
+fn gb_curto(bytes: u64) -> String {
+    let gib = bytes as f64 / 1_073_741_824.0;
+    if gib >= 100.0 {
+        format!("{:.0} GB", gib)
+    } else {
+        format!("{:.1} GB", gib).replace('.', ",")
+    }
+}
+
 impl eframe::App for WinBootApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if backdrop::active() {
@@ -872,15 +1380,24 @@ impl eframe::App for WinBootApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         backdrop::apply_frame(frame, true);
         self.tarefas(ctx);
+        self.tarefas_discos(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape))
-            && self.secao != Secao::Inicio
-            && self.trabalho.is_none()
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.seletor.aberto {
+                self.seletor.aberto = false;
+            } else if self.secao != Secao::Inicio && self.trabalho.is_none() {
+                self.secao = Secao::Inicio;
+            }
+        }
+        if matches!(self.secao, Secao::Criar | Secao::Dual)
+            && self.discos.is_none()
+            && self.discos_rx.is_none()
+            && self.discos_erro.is_none()
         {
-            self.secao = Secao::Inicio;
+            self.carregar_discos();
         }
         let area = ui.max_rect();
         let largura_trilho = 184.0;
@@ -897,5 +1414,8 @@ impl eframe::App for WinBootApp {
             Secao::Inicio => self.pagina_inicio(ui),
             _ => self.pagina_operacao(ui),
         });
+        if self.seletor.aberto {
+            self.desenhar_seletor(&ctx);
+        }
     }
 }

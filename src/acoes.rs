@@ -84,6 +84,81 @@ fn tamanho_mb(caminho: &Path) -> Resultado<u64> {
     Ok(metadata.len() / 1024 / 1024)
 }
 
+/// Volume fixo com letra, exibido no seletor de discos da interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    pub letra: String,
+    pub rotulo: String,
+    pub sistema_arquivos: String,
+    pub total_bytes: u64,
+    pub livre_bytes: u64,
+    pub disco_numero: Option<u32>,
+    pub disco_modelo: String,
+    /// `true` no volume onde o Windows atual está instalado (`%SystemDrive%`).
+    pub sistema: bool,
+}
+
+impl Volume {
+    pub fn total_gb(&self) -> f64 {
+        self.total_bytes as f64 / 1_073_741_824.0
+    }
+
+    pub fn livre_gb(&self) -> f64 {
+        self.livre_bytes as f64 / 1_073_741_824.0
+    }
+
+    /// Fração já ocupada, de 0.0 a 1.0.
+    pub fn uso(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            ((self.total_bytes - self.livre_bytes) as f64 / self.total_bytes as f64) as f32
+        }
+    }
+}
+
+/// Lê as linhas `letra|rótulo|fs|total|livre|disco|modelo|sistema`
+/// produzidas pelo script de `listar_volumes`.
+fn parse_volumes(texto: &str) -> Vec<Volume> {
+    let mut volumes = Vec::new();
+    for linha in texto.lines() {
+        let linha = linha.trim();
+        if linha.is_empty() {
+            continue;
+        }
+        let campos: Vec<&str> = linha.split('|').collect();
+        if campos.len() < 8 {
+            continue;
+        }
+        let letra = campos[0].trim().to_ascii_uppercase();
+        if letra.len() != 2 || !letra.ends_with(':') || !letra.as_bytes()[0].is_ascii_alphabetic() {
+            continue;
+        }
+        let total = campos[3].trim().parse::<u64>().unwrap_or(0);
+        let livre = campos[4].trim().parse::<u64>().unwrap_or(0).min(total);
+        volumes.push(Volume {
+            letra,
+            rotulo: campos[1].trim().to_string(),
+            sistema_arquivos: campos[2].trim().to_string(),
+            total_bytes: total,
+            livre_bytes: livre,
+            disco_numero: campos[5].trim().parse::<u32>().ok(),
+            disco_modelo: campos[6].trim().to_string(),
+            sistema: campos[7].trim().eq_ignore_ascii_case("true"),
+        });
+    }
+    volumes.sort_by(|a, b| a.letra.cmp(&b.letra));
+    volumes
+}
+
+/// Lista os volumes fixos com letra: espaço, sistema de arquivos, disco físico
+/// (número e modelo) e o volume onde o Windows atual está instalado.
+pub fn listar_volumes() -> Resultado<Vec<Volume>> {
+    let script = r#"$sys = $env:SystemDrive; Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $ld = $_; $part = $null; $disco = $null; try { $part = Get-CimAssociatedInstance -InputObject $ld -ResultClassName Win32_DiskPartition -ErrorAction Stop | Select-Object -First 1; if ($part) { $disco = Get-CimAssociatedInstance -InputObject $part -ResultClassName Win32_DiskDrive -ErrorAction Stop | Select-Object -First 1 } } catch {}; $modelo = ''; $num = ''; if ($disco) { $modelo = ($disco.Model -replace '[\t|]', ' '); $num = $disco.Index }; $rotulo = ''; if ($ld.VolumeName) { $rotulo = ($ld.VolumeName -replace '[\t|]', ' ') }; $fs = ''; if ($ld.FileSystem) { $fs = $ld.FileSystem }; '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}' -f $ld.DeviceID, $rotulo, $fs, $ld.Size, $ld.FreeSpace, $num, $modelo, ($ld.DeviceID -eq $sys) }"#;
+    let saida = pwsh(script)?;
+    Ok(parse_volumes(&saida))
+}
+
 fn firmware() -> &'static str {
     match pwsh("$env:firmware_type") {
         Ok(texto) if texto.to_ascii_lowercase().contains("uefi") => "winload.efi",
@@ -540,5 +615,40 @@ mod testes {
     fn unidade_normaliza_letra() {
         assert_eq!(unidade("c:\\"), "C:");
         assert_eq!(unidade("E:"), "E:");
+    }
+
+    #[test]
+    fn volumes_parseiam_saida_do_powershell() {
+        let saida = concat!(
+            "D:|WinBoot|NTFS|14415818752|5789462528|0|Samsung SSD 980 PRO|False\r\n",
+            "C:|Windows|NTFS|511101108224|238000000000|0|Samsung SSD 980 PRO|True\r\n",
+            "lixo sem separador\r\n",
+        );
+        let volumes = parse_volumes(saida);
+        assert_eq!(volumes.len(), 2);
+        // Ordenado por letra.
+        assert_eq!(volumes[0].letra, "C:");
+        assert!(volumes[0].sistema);
+        assert_eq!(volumes[1].letra, "D:");
+        assert_eq!(volumes[1].rotulo, "WinBoot");
+        assert_eq!(volumes[1].disco_numero, Some(0));
+        assert_eq!(volumes[1].disco_modelo, "Samsung SSD 980 PRO");
+        assert!(!volumes[1].sistema);
+        assert!(volumes[1].uso() > 0.0 && volumes[1].uso() < 1.0);
+        assert!((volumes[1].total_gb() - 13.425).abs() < 0.01);
+    }
+
+    #[test]
+    #[ignore]
+    fn listar_volumes_real() {
+        let volumes = listar_volumes().expect("consulta de volumes");
+        assert!(!volumes.is_empty());
+        for v in &volumes {
+            println!(
+                "{} rotulo={:?} fs={} disco={:?} modelo={:?} sistema={} {:.1} GB livres de {:.1} GB",
+                v.letra, v.rotulo, v.sistema_arquivos, v.disco_numero, v.disco_modelo,
+                v.sistema, v.livre_gb(), v.total_gb()
+            );
+        }
     }
 }
