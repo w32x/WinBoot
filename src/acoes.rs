@@ -46,19 +46,6 @@ fn executar(programa: &str, argumentos: &[String]) -> Resultado<String> {
     Ok(stdout)
 }
 
-fn pwsh(script: &str) -> Resultado<String> {
-    executar(
-        "powershell",
-        &[
-            "-NoProfile".into(),
-            "-ExecutionPolicy".into(),
-            "Bypass".into(),
-            "-Command".into(),
-            script.into(),
-        ],
-    )
-}
-
 fn arquivo_temporario(nome: &str, conteudo: &str) -> Resultado<PathBuf> {
     let caminho = std::env::temp_dir().join(nome);
     fs::write(&caminho, conteudo).map_err(|erro| format!("temp {}: {}", nome, erro))?;
@@ -157,6 +144,56 @@ mod sistema {
     const STORAGE_DEVICE_PROPERTY: u32 = 0;
     const PROPERTY_STANDARD_QUERY: u32 = 0;
     const FIRMWARE_TYPE_UEFI: u32 = 2;
+    const DRIVE_CDROM: u32 = 5;
+    // `virtdisk.dll`: anexa a ISO sem serviço externo, PowerShell ou console.
+    const VIRTUAL_STORAGE_TYPE_DEVICE_ISO: u32 = 1;
+    const VIRTUAL_DISK_ACCESS_READ: u32 = 0x000d_0000;
+    const OPEN_VIRTUAL_DISK_FLAG_NONE: u32 = 0;
+    // Para ISO o `NONE` não é aceito: o attach precisa ser READ_ONLY.
+    const ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY: u32 = 0x0000_0001;
+    const DETACH_VIRTUAL_DISK_FLAG_NONE: u32 = 0;
+    const OPEN_VIRTUAL_DISK_VERSION_1: u32 = 1;
+    const ATTACH_VIRTUAL_DISK_VERSION_1: u32 = 1;
+    const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x0000_1000;
+    const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    /// `VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT` de `virtdisk.h`.
+    const VENDOR_MICROSOFT: Guid = Guid {
+        data1: 0xec98_4aec,
+        data2: 0xa0f9,
+        data3: 0x47e9,
+        data4: [0x90, 0x1f, 0x71, 0x41, 0x5a, 0x66, 0x34, 0x5b],
+    };
+
+    #[repr(C)]
+    struct VirtualStorageType {
+        device_id: u32,
+        vendor_id: Guid,
+    }
+
+    /// `OPEN_VIRTUAL_DISK_PARAMETERS`: Version (4) + a maior união (Version3 =
+    /// 40 bytes). Version1 só usa `RWDepth` (primeiro u32 da união).
+    #[repr(C)]
+    struct OpenVirtualDiskParameters {
+        version: u32,
+        dados: [u32; 10],
+    }
+
+    /// `ATTACH_VIRTUAL_DISK_PARAMETERS` Version1: Version + Reserved.
+    #[repr(C)]
+    struct AttachVirtualDiskParameters {
+        version: u32,
+        reservado: u32,
+    }
 
     #[repr(C)]
     struct ConsultaPropriedade {
@@ -207,6 +244,36 @@ mod sistema {
         ) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn SetVolumeLabelW(raiz: *const u16, rotulo: *const u16) -> i32;
+        fn FormatMessageW(
+            flags: u32,
+            fonte: *const c_void,
+            id: u32,
+            idioma: u32,
+            buffer: *mut u16,
+            tam: u32,
+            argumentos: *const c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "virtdisk")]
+    extern "system" {
+        fn OpenVirtualDisk(
+            tipo: *const VirtualStorageType,
+            caminho: *const u16,
+            acesso: u32,
+            flags: u32,
+            parametros: *mut OpenVirtualDiskParameters,
+            handle: *mut Handle,
+        ) -> u32;
+        fn AttachVirtualDisk(
+            handle: Handle,
+            seguranca: *const c_void,
+            flags: u32,
+            flags_provedor: u32,
+            parametros: *const c_void,
+            sobreposta: *mut c_void,
+        ) -> u32;
+        fn DetachVirtualDisk(handle: Handle, flags: u32, flags_provedor: u32) -> u32;
     }
 
     fn utf16(texto: &str) -> Vec<u16> {
@@ -304,6 +371,163 @@ mod sistema {
         let raiz = utf16(&format!("{}\\", letra));
         let texto = utf16(rotulo);
         unsafe { SetVolumeLabelW(raiz.as_ptr(), texto.as_ptr()) != 0 }
+    }
+
+    /// Texto do erro Win32 devolvido por `FormatMessageW` (vazio se não houver).
+    fn mensagem_windows(codigo: u32) -> String {
+        let mut buffer = [0u16; 512];
+        let tam = unsafe {
+            FormatMessageW(
+                FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                ptr::null(),
+                codigo,
+                0,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                ptr::null(),
+            )
+        };
+        if tam == 0 {
+            String::new()
+        } else {
+            de_utf16(&buffer[..tam as usize]).trim().to_string()
+        }
+    }
+
+    fn erro_windows(codigo: u32) -> String {
+        let texto = mensagem_windows(codigo);
+        if texto.is_empty() {
+            format!("erro {}", codigo)
+        } else {
+            format!("erro {}: {}", codigo, texto)
+        }
+    }
+
+    /// Letras de CD-ROM montadas agora (uma ISO anexada aparece aqui).
+    pub fn letras_cdrom() -> Vec<String> {
+        let mascara = unsafe { GetLogicalDrives() };
+        let mut letras = Vec::new();
+        for indice in 0..26u32 {
+            if mascara & (1 << indice) == 0 {
+                continue;
+            }
+            let letra = format!("{}:", (b'A' + indice as u8) as char);
+            let raiz = utf16(&format!("{}\\", letra));
+            if unsafe { GetDriveTypeW(raiz.as_ptr()) } == DRIVE_CDROM {
+                letras.push(letra);
+            }
+        }
+        letras
+    }
+
+    /// ISO anexada por `virtdisk.dll` (`OpenVirtualDisk` + `AttachVirtualDisk`).
+    /// Sem `ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME` o volume é desanexado
+    /// quando o handle fecha, inclusive se o processo morrer: não sobra ISO
+    /// órfã ocupando letra como acontecia com o `Mount-DiskImage`.
+    pub struct IsoMontada {
+        handle: Handle,
+        letra: String,
+    }
+
+    impl IsoMontada {
+        pub fn montar(caminho: &std::path::Path) -> Result<Self, String> {
+            let antes = letras_cdrom();
+            let tipo = VirtualStorageType {
+                device_id: VIRTUAL_STORAGE_TYPE_DEVICE_ISO,
+                vendor_id: VENDOR_MICROSOFT,
+            };
+            let caminho_texto = caminho.to_string_lossy().to_string();
+            let caminho_utf16 = utf16(&caminho_texto);
+            let mut parametros = OpenVirtualDiskParameters {
+                version: OPEN_VIRTUAL_DISK_VERSION_1,
+                dados: [0; 10],
+            };
+            parametros.dados[0] = 1; // RWDepth (Version1); ISO é sempre somente leitura.
+            let mut handle: Handle = ptr::null_mut();
+            let codigo = unsafe {
+                OpenVirtualDisk(
+                    &tipo,
+                    caminho_utf16.as_ptr(),
+                    VIRTUAL_DISK_ACCESS_READ,
+                    OPEN_VIRTUAL_DISK_FLAG_NONE,
+                    &mut parametros,
+                    &mut handle,
+                )
+            };
+            if codigo != 0 || handle.is_null() {
+                return Err(format!(
+                    "não foi possível abrir a ISO {} ({})",
+                    caminho_texto,
+                    erro_windows(codigo)
+                ));
+            }
+            let parametros_attach = AttachVirtualDiskParameters {
+                version: ATTACH_VIRTUAL_DISK_VERSION_1,
+                reservado: 0,
+            };
+            let codigo = unsafe {
+                AttachVirtualDisk(
+                    handle,
+                    ptr::null(),
+                    ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY,
+                    0,
+                    &parametros_attach as *const AttachVirtualDiskParameters as *const c_void,
+                    ptr::null_mut(),
+                )
+            };
+            if codigo != 0 {
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(format!(
+                    "não foi possível montar a ISO {} ({})",
+                    caminho_texto,
+                    erro_windows(codigo)
+                ));
+            }
+            let inicio = std::time::Instant::now();
+            let mut letra = None;
+            while inicio.elapsed() < std::time::Duration::from_secs(15) {
+                if let Some(nova) = super::letra_nova(&antes, &letras_cdrom()) {
+                    let raiz = utf16(&format!("{}\\", nova));
+                    let mut livre = 0u64;
+                    let mut total = 0u64;
+                    let mut total_livre = 0u64;
+                    let ok = unsafe {
+                        GetDiskFreeSpaceExW(raiz.as_ptr(), &mut livre, &mut total, &mut total_livre)
+                    };
+                    if ok != 0 {
+                        letra = Some(nova);
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let Some(letra) = letra else {
+                unsafe {
+                    DetachVirtualDisk(handle, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+                    CloseHandle(handle);
+                }
+                return Err(format!(
+                    "a ISO {} foi anexada, mas o Windows não atribuiu uma letra",
+                    caminho_texto
+                ));
+            };
+            Ok(Self { handle, letra })
+        }
+
+        pub fn letra(&self) -> &str {
+            &self.letra
+        }
+    }
+
+    impl Drop for IsoMontada {
+        fn drop(&mut self) {
+            unsafe {
+                DetachVirtualDisk(self.handle, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+                CloseHandle(self.handle);
+            }
+        }
     }
 
     fn abrir_volume(letra: &str) -> Option<Handle> {
@@ -514,6 +738,14 @@ fn diskpart(linhas: &str) -> Resultado<()> {
     )?;
     let _ = fs::remove_file(script);
     Ok(())
+}
+
+/// Primeira letra que apareceu em `depois` e não existia em `antes`.
+fn letra_nova(antes: &[String], depois: &[String]) -> Option<String> {
+    depois
+        .iter()
+        .find(|letra| !antes.iter().any(|existente| existente == *letra))
+        .cloned()
 }
 
 fn letras_fixas() -> Vec<String> {
@@ -866,20 +1098,55 @@ pub fn criar(modo: &str, particao: &str, iso: &str, unattend: Option<&str>) -> R
     ))
 }
 
-fn montar_iso(caminho: &Path) -> Resultado<String> {
-    let texto = caminho.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "(Mount-DiskImage -ImagePath '{}' -PassThru | Get-Volume).DriveLetter",
-        texto
-    );
-    let texto = pwsh(&script)?;
-    let letra = texto.trim().chars().next().ok_or("ISO não montou")?;
-    Ok(format!("{}:", letra.to_ascii_uppercase()))
+/// Volume do Windows em execução (`%SystemDrive%`, ex.: `C:`).
+pub fn volume_sistema() -> String {
+    unidade(&std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()))
 }
 
-fn desmontar_iso(caminho: &Path) {
-    let texto = caminho.to_string_lossy().replace('\'', "''");
-    let _ = pwsh(&format!("Dismount-DiskImage -ImagePath '{}'", texto));
+/// O dual-boot não pode aplicar a imagem sobre o volume em execução: o DISM
+/// sobrescreveria o próprio Windows (o `winboot.cmd` também recusa
+/// `%HOMEDRIVE%`). Só outra partição pode ser destino.
+pub fn validar_destino_dual(particao: &str) -> Resultado<()> {
+    let destino = unidade(particao);
+    let sistema = volume_sistema();
+    if destino.eq_ignore_ascii_case(&sistema) {
+        return Err(format!(
+            "o volume do Windows atual ({}) não pode ser destino do dual-boot: escolha outra partição (se só houver {}, crie uma nova partição antes)",
+            sistema, sistema
+        ));
+    }
+    Ok(())
+}
+
+/// ISO anexada pela API nativa (`virtdisk.dll`). Desmonta sozinha no Drop e
+/// quando o processo termina: não há PowerShell nem ISO órfã ocupando letra.
+struct IsoMontada {
+    #[cfg(windows)]
+    _interna: sistema::IsoMontada,
+    letra: String,
+}
+
+impl IsoMontada {
+    fn montar(caminho: &Path) -> Resultado<Self> {
+        #[cfg(windows)]
+        {
+            let interna = sistema::IsoMontada::montar(caminho)?;
+            let letra = interna.letra().to_string();
+            Ok(Self {
+                _interna: interna,
+                letra,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = caminho;
+            Err("montagem de ISO só existe no Windows".into())
+        }
+    }
+
+    fn letra(&self) -> &str {
+        &self.letra
+    }
 }
 
 /// Opção 2 do WINBOOT: aplica a imagem em outra partição e cria a entrada de boot.
@@ -889,20 +1156,22 @@ pub fn instalar(particao: &str, imagem: &str, unattend: Option<&str>) -> Resulta
         return Err(format!("Imagem não encontrada: {}", imagem));
     }
     let destino = unidade(particao);
+    validar_destino_dual(&destino)?;
     let iso_montada = if origem
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("iso"))
         == Some(true)
     {
-        Some(montar_iso(origem)?)
+        Some(IsoMontada::montar(origem)?)
     } else {
         None
     };
 
     let resultado = (|| -> Resultado<String> {
         let (arquivo, swm) = match &iso_montada {
-            Some(letra) => {
+            Some(iso) => {
+                let letra = iso.letra();
                 let fontes = format!("{}\\sources", letra);
                 let escolhido = ["install.esd", "install.wim", "install.swm"]
                     .iter()
@@ -977,9 +1246,7 @@ pub fn instalar(particao: &str, imagem: &str, unattend: Option<&str>) -> Resulta
         ))
     })();
 
-    if let Some(caminho) = &iso_montada {
-        desmontar_iso(Path::new(caminho));
-    }
+    // `iso_montada` é desanexada no Drop, ao sair da função (sucesso ou erro).
     resultado
 }
 
@@ -989,12 +1256,23 @@ pub fn atualizar(iso: &str) -> Resultado<String> {
     if !imagem.is_file() {
         return Err(format!("ISO não encontrada: {}", iso));
     }
-    let letra = montar_iso(imagem)?;
+    let iso_montada = if imagem
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("iso"))
+        == Some(true)
+    {
+        Some(IsoMontada::montar(imagem)?)
+    } else {
+        None
+    };
+    let letra = iso_montada.as_ref().map(|iso| iso.letra());
     let resultado = (|| -> Resultado<String> {
+        let base = letra.unwrap_or(iso);
         let possibilidades = [
-            format!("{}\\sources\\setupprep.exe", letra),
-            format!("{}\\setup.exe", letra),
-            format!("{}\\sources\\setup.exe", letra),
+            format!("{}\\sources\\setupprep.exe", base),
+            format!("{}\\setup.exe", base),
+            format!("{}\\sources\\setup.exe", base),
         ];
         let setup = possibilidades
             .iter()
@@ -1057,17 +1335,10 @@ pub fn atualizar(iso: &str) -> Resultado<String> {
         let status = Command::new(&setup)
             .status()
             .map_err(|erro| format!("setup: {}", erro))?;
-        let _ = executar(
-            "powershell",
-            &[
-                "-NoProfile".into(),
-                "-Command".into(),
-                "Remove-Item -LiteralPath 'C:\\$WINDOWS.~BT' -Recurse -Force -ErrorAction SilentlyContinue".into(),
-            ],
-        );
+        let _ = fs::remove_dir_all(r"C:\\$WINDOWS.~BT");
         Ok(format!("Setup concluído com status {}.", status))
     })();
-    desmontar_iso(Path::new(imagem));
+    // `iso_montada` é desanexada no Drop, ao sair da função.
     resultado
 }
 
@@ -1167,6 +1438,29 @@ Edition : Professional\r\n";
     }
 
     #[test]
+    fn letra_nova_detecta_so_a_que_surgiu() {
+        let antes = vec!["D:".to_string()];
+        let depois = vec!["D:".to_string(), "E:".to_string()];
+        assert_eq!(letra_nova(&antes, &depois), Some("E:".to_string()));
+        assert_eq!(letra_nova(&antes, &antes), None);
+        assert_eq!(letra_nova(&[], &["D:".to_string()]), Some("D:".to_string()));
+    }
+
+    #[test]
+    fn dual_recusa_volume_do_sistema() {
+        let sistema = volume_sistema();
+        let erro = validar_destino_dual(&sistema).expect_err("volume do sistema deve ser recusado");
+        assert!(
+            erro.contains("não pode ser destino do dual-boot"),
+            "{}",
+            erro
+        );
+        let outra = if sistema == "C:" { "D:" } else { "C:" };
+        assert!(validar_destino_dual(outra).is_ok());
+    }
+
+    #[test]
+    #[cfg(windows)]
     #[ignore]
     fn montar_iso_real() {
         let Ok(caminho) = std::env::var("WINBOOT_ISO_TESTE") else {
@@ -1176,13 +1470,29 @@ Edition : Professional\r\n";
         if !caminho.is_file() {
             return;
         }
-        let letra = montar_iso(caminho).expect("montar ISO");
+        let antes = sistema::letras_cdrom();
+        let iso = IsoMontada::montar(caminho).expect("montar ISO");
+        let letra = iso.letra().to_string();
         println!("ISO montada em {}", letra);
+        assert!(!antes.contains(&letra), "a letra {} já existia", letra);
         let tem_imagem = ["install.wim", "install.esd", "install.swm"]
             .iter()
             .any(|nome| Path::new(&format!("{}\\sources\\{}", letra, nome)).is_file());
-        desmontar_iso(caminho);
         assert!(tem_imagem, "ISO sem install.wim/esd/swm em sources");
+        drop(iso);
+        let mut sumiu = false;
+        for _ in 0..200 {
+            if !sistema::letras_cdrom().contains(&letra) {
+                sumiu = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(sumiu, "a letra {} continuou depois do Drop", letra);
+        // Montar e desmontar de novo prova que nada ficou preso.
+        let iso = IsoMontada::montar(caminho).expect("montar ISO de novo");
+        println!("ISO remontada em {}", iso.letra());
+        drop(iso);
     }
 
     #[test]

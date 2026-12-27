@@ -28,14 +28,14 @@ O manifesto do executável é `requireAdministrator`. Sem o UAC, `diskpart`, DIS
 | Operação | O que acontece |
 | --- | --- |
 | **Criar unidade de boot** | Reduz uma partição, formata em NTFS e atribui a letra com `diskpart`. No modo instalador, extrai a ISO e as ferramentas do DISM com 7-Zip e grava o `Autounattend.xml`; no modo recuperação, reserva de 28.896 MB a 33.024 MB para a imagem e registra a entrada RAMDISK no BCD. |
-| **Dual-boot** | Aplica a edição 1 da imagem (`install.wim`, `.esd` ou `.swm`, inclusive de uma ISO montada) em outra partição com `dism` e registra a entrada no BCD com `bcdedit` (`displayorder`, timeout de 30 s). |
+| **Dual-boot** | Monta a ISO pela API nativa do Windows (`virtdisk.dll`, sem PowerShell) e aplica a edição 1 da imagem (`install.wim`, `.esd` ou `.swm`) com `dism` em outra partição; registra a entrada no BCD com `bcdedit` (`displayorder`, timeout de 30 s). O volume do Windows em uso não pode ser escolhido como destino. |
 | **Atualizar Windows** | Executa o setup da ISO escolhida com os requisitos do Windows 11 contornados: grava um `Autounattend.xml` próprio ou copia o informado. |
 
 ## Como usar
 
 1. Abra o `WinBoot.exe` e aceite o UAC.
 2. Tenha em mãos a ISO do Windows 11.
-3. Escolha a operação, selecione a ISO e a partição no seletor de discos (volumes fixos detectados na hora, com rótulo, disco físico, sistema de arquivos, barra de uso e espaço livre) e execute. A saída de `diskpart`, `dism` e `bcdedit` aparece no app.
+3. Escolha a operação, selecione a ISO e a partição no seletor de discos (volumes fixos detectados na hora, com rótulo, disco físico, sistema de arquivos, barra de uso e espaço livre) e execute. No Dual-boot o volume do Windows atual aparece bloqueado; para instalar em dual-boot com só um volume, crie antes uma partição livre no Gerenciamento de Disco. O resultado da operação aparece no rodapé do app.
 4. **Dependências**: o app procura a pasta `deps` na pasta do executável e até seis níveis acima; se não achar, procura em `C:\Program Files\7-Zip`. Ela precisa conter:
 
    | Arquivo | Função |

@@ -302,9 +302,27 @@ impl WinBootApp {
         }
     }
 
+    /// Troca de seção; ao entrar no Dual-boot, um destino que seja o volume do
+    /// Windows atual é descartado para obrigar a escolher outra partição.
+    fn definir_secao(&mut self, secao: Secao) {
+        if secao == Secao::Dual
+            && !self.particao.is_empty()
+            && acoes::validar_destino_dual(&self.particao).is_err()
+        {
+            self.particao.clear();
+        }
+        self.secao = secao;
+    }
+
     fn iniciar(&mut self, secao: Secao) {
         if self.trabalho.is_some() {
             return;
+        }
+        if secao == Secao::Dual && !self.particao.is_empty() {
+            if let Err(erro) = acoes::validar_destino_dual(&self.particao) {
+                self.aviso = Some(Aviso::Erro(format!("Falha: {erro}")));
+                return;
+            }
         }
         if !self.pronto(secao) {
             self.aviso = Some(Aviso::Erro(
@@ -515,7 +533,7 @@ impl WinBootApp {
                 );
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                self.secao = secao;
+                self.definir_secao(secao);
             }
         }
     }
@@ -609,7 +627,7 @@ impl WinBootApp {
             }
         }
         if let Some(secao) = escolhida {
-            self.secao = secao;
+            self.definir_secao(secao);
         }
 
         self.desenhar_status(ui, area, area.width());
@@ -921,6 +939,7 @@ impl WinBootApp {
         let volumes = self.discos.clone();
         let erro = self.discos_erro.clone();
         let atual = self.particao.clone();
+        let dual = self.secao == Secao::Dual;
         let mut rolagem = self.seletor.rolagem;
         let mut fechar = false;
         let mut escolha: Option<String> = None;
@@ -939,9 +958,13 @@ impl WinBootApp {
         ));
         let g_titulo =
             painter_medida.layout_no_wrap("Selecionar disco".into(), display(19.0), rotulo());
-        let g_sub = painter_medida.layout(
+        let subtitulo = if dual {
+            "Volumes fixos detectados neste computador. O volume do Windows atual não pode ser destino do dual-boot."
+        } else {
             "Volumes fixos detectados neste computador. Escolha a partição usada na operação."
-                .into(),
+        };
+        let g_sub = painter_medida.layout(
+            subtitulo.into(),
             regular(12.5),
             rotulo_secundario(),
             largura_interna,
@@ -1038,17 +1061,29 @@ impl WinBootApp {
                                 && rect_item.top() < rect_lista.bottom()
                             {
                                 let id_item = ui.id().with(("disco-item", indice));
+                                let bloqueado = dual && vol.sistema;
                                 let resp = ui
                                     .interact(
                                         rect_item.intersect(rect_lista),
                                         id_item,
-                                        Sense::click(),
+                                        if bloqueado {
+                                            Sense::hover()
+                                        } else {
+                                            Sense::click()
+                                        },
+                                    );
+                                let resp = if bloqueado {
+                                    resp.on_hover_text(
+                                        "O volume do Windows atual não pode ser destino do dual-boot.",
                                     )
-                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                } else {
+                                    resp.on_hover_cursor(CursorIcon::PointingHand)
+                                };
                                 let selecionado = atual == vol.letra;
-                                let sobre = resp.hovered();
+                                let sobre = resp.hovered() && !bloqueado;
                                 if ui.is_rect_visible(rect_item) {
-                                    let fundo = if selecionado {
+                                    let marcado = selecionado && !bloqueado;
+                                    let fundo = if marcado {
                                         tint(amarelo(), 0.10)
                                     } else if sobre {
                                         pressionado()
@@ -1061,7 +1096,7 @@ impl WinBootApp {
                                         10,
                                         Stroke::new(
                                             1.0,
-                                            if selecionado {
+                                            if marcado {
                                                 tint(amarelo(), 0.65)
                                             } else if sobre {
                                                 separador()
@@ -1072,7 +1107,13 @@ impl WinBootApp {
                                         StrokeKind::Inside,
                                     );
 
-                                    let cor_letra = if selecionado { amarelo() } else { rotulo() };
+                                    let cor_letra = if bloqueado {
+                                        rotulo_terciario()
+                                    } else if selecionado {
+                                        amarelo()
+                                    } else {
+                                        rotulo()
+                                    };
                                     let g_letra = painter_lista.layout_no_wrap(
                                         vol.letra.clone(),
                                         display(22.0),
@@ -1095,7 +1136,7 @@ impl WinBootApp {
                                     } else {
                                         vol.rotulo.clone()
                                     };
-                                    let cor_nome = if vol.rotulo.is_empty() {
+                                    let cor_nome = if bloqueado || vol.rotulo.is_empty() {
                                         rotulo_secundario()
                                     } else {
                                         rotulo()
@@ -1114,27 +1155,40 @@ impl WinBootApp {
                                         cor_nome,
                                     );
                                     if vol.sistema {
+                                        let cor_selo = if bloqueado {
+                                            rotulo_terciario()
+                                        } else {
+                                            amarelo()
+                                        };
                                         let g_selo = painter_lista.layout_no_wrap(
                                             "SISTEMA".into(),
                                             mono_bold(9.5),
-                                            amarelo(),
+                                            cor_selo,
                                         );
                                         let px = x + g_nome.size().x + 10.0;
                                         let selo = Rect::from_min_size(
                                             egui::pos2(px, y1 + 3.0),
                                             Vec2::new(g_selo.size().x + 12.0, 15.0),
                                         );
-                                        painter_lista.rect_filled(selo, 5, tint(amarelo(), 0.16));
+                                        painter_lista.rect_filled(
+                                            selo,
+                                            5,
+                                            if bloqueado {
+                                                tint(separador(), 0.5)
+                                            } else {
+                                                tint(amarelo(), 0.16)
+                                            },
+                                        );
                                         painter_lista.galley(
                                             egui::pos2(
                                                 selo.left() + 6.0,
                                                 selo.center().y - centro_visual(&g_selo),
                                             ),
                                             g_selo,
-                                            amarelo(),
+                                            cor_selo,
                                         );
                                     }
-                                    if selecionado && rect_lista.contains_rect(rect_item) {
+                                    if marcado && rect_lista.contains_rect(rect_item) {
                                         let alvo = Rect::from_min_size(
                                             egui::pos2(direita - 16.0, y1 + 2.0),
                                             Vec2::splat(16.0),
@@ -1208,7 +1262,7 @@ impl WinBootApp {
                                         rotulo_secundario(),
                                     );
                                 }
-                                if resp.clicked() {
+                                if !bloqueado && resp.clicked() {
                                     escolha = Some(vol.letra.clone());
                                 }
                             }
