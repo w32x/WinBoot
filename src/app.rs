@@ -59,7 +59,9 @@ impl Secao {
     fn resumo(self) -> &'static str {
         match self {
             Self::Inicio => "Três operações sobre o disco e o inicializador do sistema.",
-            Self::Criar => "Reduz uma partição e prepara WinPE ou recuperação com boot por RAMDISK.",
+            Self::Criar => {
+                "Reduz uma partição e prepara WinPE ou recuperação com boot por RAMDISK."
+            }
             Self::Dual => "Aplica uma imagem do Windows em outra partição e registra o boot.",
             Self::Atualizar => "Roda o setup da ISO com os requisitos do Windows 11 contornados.",
         }
@@ -214,7 +216,6 @@ pub struct WinBootApp {
     seletor: EstadoSeletor,
     discos: Option<Vec<acoes::Volume>>,
     discos_erro: Option<String>,
-    discos_rx: Option<Receiver<Result<Vec<acoes::Volume>, String>>>,
 }
 
 impl WinBootApp {
@@ -230,7 +231,6 @@ impl WinBootApp {
             seletor: EstadoSeletor::default(),
             discos: None,
             discos_erro: None,
-            discos_rx: None,
         }
     }
 
@@ -244,59 +244,32 @@ impl WinBootApp {
             .unwrap_or_else(|| caminho.to_string())
     }
 
-    /// Consulta os volumes fixos em segundo plano; o seletor atualiza ao chegar.
-    fn carregar_discos(&mut self) {
-        if self.discos_rx.is_some() {
-            return;
+    /// Relê os volumes fixos pela API do Windows (instantâneo, sem processo
+    /// externo): letra, rótulo, file system, disco físico e espaço livre.
+    fn recarregar_discos(&mut self) {
+        match acoes::listar_volumes() {
+            Ok(volumes) => {
+                self.discos = Some(volumes);
+                self.discos_erro = None;
+            }
+            Err(erro) => {
+                self.discos = None;
+                self.discos_erro = Some(erro);
+            }
         }
-        let (tx, rx) = channel();
-        thread::spawn(move || {
-            let _ = tx.send(acoes::listar_volumes());
-        });
-        self.discos_rx = Some(rx);
-        self.discos_erro = None;
+    }
+
+    fn carregar_discos(&mut self) {
+        if self.discos.is_none() && self.discos_erro.is_none() {
+            self.recarregar_discos();
+        }
     }
 
     fn abrir_seletor_discos(&mut self) {
         self.seletor.aberto = true;
         self.seletor.rolagem = 0.0;
         self.aviso = None;
-        self.carregar_discos();
-    }
-
-    fn recarregar_discos(&mut self) {
-        self.discos_rx = None;
-        self.discos = None;
-        self.discos_erro = None;
-        self.carregar_discos();
-    }
-
-    fn tarefas_discos(&mut self, ctx: &egui::Context) {
-        let estado = match self.discos_rx.as_ref() {
-            None => return,
-            Some(rx) => rx.try_recv(),
-        };
-        match estado {
-            Ok(resultado) => {
-                self.discos_rx = None;
-                match resultado {
-                    Ok(volumes) => {
-                        self.discos = Some(volumes);
-                        self.discos_erro = None;
-                    }
-                    Err(erro) => {
-                        self.discos_erro = Some(erro);
-                    }
-                }
-            }
-            Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(80));
-            }
-            Err(TryRecvError::Disconnected) => {
-                self.discos_rx = None;
-                self.discos_erro = Some("A consulta de discos não respondeu.".into());
-            }
-        }
+        self.recarregar_discos();
     }
 
     fn escolher_imagem(&mut self) {
@@ -334,7 +307,9 @@ impl WinBootApp {
             return;
         }
         if !self.pronto(secao) {
-            self.aviso = Some(Aviso::Erro("Selecione os caminhos antes de iniciar.".into()));
+            self.aviso = Some(Aviso::Erro(
+                "Selecione os caminhos antes de iniciar.".into(),
+            ));
             return;
         }
         let unattend = if self.unattend.is_empty() {
@@ -457,7 +432,11 @@ impl WinBootApp {
             } else {
                 Glifo::Documento
             },
-            rotulo: if secao == Secao::Atualizar { "ISO" } else { "IMAGEM DO WINDOWS" },
+            rotulo: if secao == Secao::Atualizar {
+                "ISO"
+            } else {
+                "IMAGEM DO WINDOWS"
+            },
             valor: Self::nome_arquivo(&self.imagem),
             vazio: "—",
             dica: self.imagem.clone(),
@@ -539,7 +518,6 @@ impl WinBootApp {
                 self.secao = secao;
             }
         }
-
     }
 
     // ---------------------------------------------------------------- inicio
@@ -684,7 +662,12 @@ impl WinBootApp {
         // --- Resumo da secao ---
         let mut y = area.top() + 30.0 + 10.0;
         if ui.is_rect_visible(area) {
-            let g = painter.layout(atual.resumo().to_owned(), regular(13.0), rotulo_secundario(), largura);
+            let g = painter.layout(
+                atual.resumo().to_owned(),
+                regular(13.0),
+                rotulo_secundario(),
+                largura,
+            );
             let altura_resumo = g.size().y;
             painter.galley(egui::pos2(area.left(), y), g, rotulo_secundario());
             y += altura_resumo + 14.0;
@@ -694,8 +677,10 @@ impl WinBootApp {
         let linhas = self.linhas(atual);
         let altura_linha = 54.0;
         let altura_cartao = altura_linha * linhas.len() as f32;
-        let rect_cartao =
-            Rect::from_min_size(egui::pos2(area.left(), y), Vec2::new(largura, altura_cartao));
+        let rect_cartao = Rect::from_min_size(
+            egui::pos2(area.left(), y),
+            Vec2::new(largura, altura_cartao),
+        );
         painter.rect_filled(rect_cartao, 14, elevado());
         painter.rect_stroke(
             rect_cartao,
@@ -707,7 +692,10 @@ impl WinBootApp {
         let mut acao: Option<Acao> = None;
         for (indice, linha) in linhas.iter().enumerate() {
             let rect_linha = Rect::from_min_size(
-                egui::pos2(rect_cartao.left(), rect_cartao.top() + indice as f32 * altura_linha),
+                egui::pos2(
+                    rect_cartao.left(),
+                    rect_cartao.top() + indice as f32 * altura_linha,
+                ),
                 Vec2::new(largura, altura_linha),
             );
             if ui.is_rect_visible(rect_linha) {
@@ -723,7 +711,11 @@ impl WinBootApp {
                     Vec2::splat(18.0),
                 );
                 icones::glifo(ui, alvo, linha.glifo, 18.0, rotulo_terciario());
-                let g = painter.layout_no_wrap(linha.rotulo.to_owned(), mono_bold(11.0), rotulo_terciario());
+                let g = painter.layout_no_wrap(
+                    linha.rotulo.to_owned(),
+                    mono_bold(11.0),
+                    rotulo_terciario(),
+                );
                 painter.galley(
                     egui::pos2(
                         rect_linha.left() + 44.0,
@@ -787,7 +779,11 @@ impl WinBootApp {
                             rotulo_secundario(),
                             rect_linha.right() - 16.0 - x_valor,
                         );
-                        painter.galley(egui::pos2(x_valor, cy - centro_visual(&g)), g, rotulo_secundario());
+                        painter.galley(
+                            egui::pos2(x_valor, cy - centro_visual(&g)),
+                            g,
+                            rotulo_secundario(),
+                        );
                     }
                 }
                 _ => {
@@ -827,11 +823,7 @@ impl WinBootApp {
                             rect_linha.right() - 16.0 - x_valor,
                         );
                         let largura_texto = g.size().x;
-                        painter.galley(
-                            egui::pos2(x_valor, cy - centro_visual(&g)),
-                            g,
-                            cor,
-                        );
+                        painter.galley(egui::pos2(x_valor, cy - centro_visual(&g)), g, cor);
                         if !linha.dica.is_empty() {
                             let alvo = Rect::from_min_size(
                                 egui::pos2(x_valor, cy - 12.0),
@@ -863,11 +855,7 @@ impl WinBootApp {
                     largura,
                 );
                 let h = g.size().y;
-                painter.galley(
-                    egui::pos2(area.left(), y_det),
-                    g,
-                    rotulo_secundario(),
-                );
+                painter.galley(egui::pos2(area.left(), y_det), g, rotulo_secundario());
                 y_det += h + 6.0;
             }
         }
@@ -949,11 +937,8 @@ impl WinBootApp {
             egui::Order::Foreground,
             egui::Id::new("winboot-seletor-medida"),
         ));
-        let g_titulo = painter_medida.layout_no_wrap(
-            "Selecionar disco".into(),
-            display(19.0),
-            rotulo(),
-        );
+        let g_titulo =
+            painter_medida.layout_no_wrap("Selecionar disco".into(), display(19.0), rotulo());
         let g_sub = painter_medida.layout(
             "Volumes fixos detectados neste computador. Escolha a partição usada na operação."
                 .into(),
@@ -1087,8 +1072,7 @@ impl WinBootApp {
                                         StrokeKind::Inside,
                                     );
 
-                                    let cor_letra =
-                                        if selecionado { amarelo() } else { rotulo() };
+                                    let cor_letra = if selecionado { amarelo() } else { rotulo() };
                                     let g_letra = painter_lista.layout_no_wrap(
                                         vol.letra.clone(),
                                         display(22.0),
@@ -1240,8 +1224,8 @@ impl WinBootApp {
                             let polegar = (rect_lista.height() * altura_lista / conteudo_lista)
                                 .clamp(24.0, rect_lista.height());
                             let curso = rect_lista.height() - polegar;
-                            let topo = rect_lista.top()
-                                + curso * (rolagem / rolagem_max).clamp(0.0, 1.0);
+                            let topo =
+                                rect_lista.top() + curso * (rolagem / rolagem_max).clamp(0.0, 1.0);
                             painter_lista.rect_filled(trilho, 1.5, tint(separador(), 0.5));
                             painter_lista.rect_filled(
                                 Rect::from_min_size(
@@ -1263,14 +1247,10 @@ impl WinBootApp {
                                 "Nenhum volume fixo com letra encontrado.".to_string(),
                                 rotulo_secundario(),
                             ),
-                            (None, None) => {
-                                let tempo = ctx.input(|i| i.time);
-                                let pontos = 1 + (tempo * 2.5) as usize % 3;
-                                (
-                                    format!("Procurando discos{}", ".".repeat(pontos)),
-                                    rotulo_secundario(),
-                                )
-                            }
+                            (None, None) => (
+                                "Nenhum volume fixo com letra encontrado.".to_string(),
+                                rotulo_secundario(),
+                            ),
                         };
                         let g = painter_medida.layout(texto, regular(12.5), cor, largura_interna);
                         painter.galley(egui::pos2(left, rect_lista.top() + 4.0), g, cor);
@@ -1343,8 +1323,7 @@ impl WinBootApp {
         let cor = aviso.cor();
         let y = area.bottom() - 22.0;
         if ui.is_rect_visible(area) {
-            let bolinha =
-                Rect::from_min_size(egui::pos2(area.left(), y + 6.0), Vec2::splat(7.0));
+            let bolinha = Rect::from_min_size(egui::pos2(area.left(), y + 6.0), Vec2::splat(7.0));
             painter.rect_filled(bolinha, 4, cor);
             let g = texto_truncado(&painter, texto, mono(12.0), cor, largura_max - 18.0);
             painter.galley(egui::pos2(area.left() + 16.0, y), g, cor);
@@ -1380,7 +1359,6 @@ impl eframe::App for WinBootApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         backdrop::apply_frame(frame, true);
         self.tarefas(ctx);
-        self.tarefas_discos(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -1394,7 +1372,6 @@ impl eframe::App for WinBootApp {
         }
         if matches!(self.secao, Secao::Criar | Secao::Dual)
             && self.discos.is_none()
-            && self.discos_rx.is_none()
             && self.discos_erro.is_none()
         {
             self.carregar_discos();

@@ -14,9 +14,7 @@ fn icone_janela() -> Option<egui::IconData> {
         return None;
     }
     let le16 = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]);
-    let le32 = |o: usize| {
-        u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
-    };
+    let le32 = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
     let total = le16(4) as usize;
     let mut melhor: Option<(u32, u32, &[u8], usize)> = None;
     for i in 0..total {
@@ -24,8 +22,16 @@ fn icone_janela() -> Option<egui::IconData> {
         if e + 16 > bytes.len() {
             break;
         }
-        let w = if bytes[e] == 0 { 256u32 } else { bytes[e] as u32 };
-        let h = if bytes[e + 1] == 0 { 256u32 } else { bytes[e + 1] as u32 };
+        let w = if bytes[e] == 0 {
+            256u32
+        } else {
+            bytes[e] as u32
+        };
+        let h = if bytes[e + 1] == 0 {
+            256u32
+        } else {
+            bytes[e + 1] as u32
+        };
         let bpp = le16(e + 6);
         let size = le32(e + 8) as usize;
         let off = le32(e + 12) as usize;

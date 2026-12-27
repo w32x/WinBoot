@@ -30,7 +30,11 @@ fn main() {
         .join("assets")
         .join("winboot.ico");
 
-    fs::write(&manifesto, manifesto_xml().replace("{{ELEVACAO}}", elevacao)).expect("manifesto");
+    fs::write(
+        &manifesto,
+        manifesto_xml().replace("{{ELEVACAO}}", elevacao),
+    )
+    .expect("manifesto");
     let manifesto_path = manifesto.to_string_lossy().replace('\\', "/");
     let icone_path = icone.to_string_lossy().replace('\\', "/");
     let rc_conteudo = format!("1 24 \"{manifesto_path}\"\n1 ICON \"{icone_path}\"\n");
@@ -44,7 +48,7 @@ fn main() {
 fn manifesto_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity type="win32" name="WinBoot" version="1.1.1.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="WinBoot" version="1.1.2.0" processorArchitecture="*"/>
   <asmv3:application>
     <asmv3:windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>

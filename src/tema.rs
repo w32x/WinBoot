@@ -88,7 +88,9 @@ pub fn instalar(ctx: &egui::Context) {
 
     let bahn = ler("bahnschrift.ttf").or_else(|| ler("segoeui.ttf"));
     let mono = ler("consola.ttf").or_else(|| ler("segoeui.ttf"));
-    let mono_bold = ler("consolab.ttf").or_else(|| ler("consolab.ttf")).or_else(|| mono.clone());
+    let mono_bold = ler("consolab.ttf")
+        .or_else(|| ler("consolab.ttf"))
+        .or_else(|| mono.clone());
 
     match bahn {
         Some(bytes) => {
@@ -108,9 +110,10 @@ pub fn instalar(ctx: &egui::Context) {
         }
         None => {
             for chave in ["wb-400", "wb-600", "wb-700"] {
-                fonts
-                    .families
-                    .insert(FontFamily::Name(chave.into()), vec!["Ubuntu-Light".to_owned()]);
+                fonts.families.insert(
+                    FontFamily::Name(chave.into()),
+                    vec!["Ubuntu-Light".to_owned()],
+                );
             }
         }
     }
@@ -121,9 +124,10 @@ pub fn instalar(ctx: &egui::Context) {
             fonts
                 .font_data
                 .insert("wb-mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            fonts
-                .families
-                .insert(FontFamily::Name("wb-mono".into()), vec!["wb-mono".to_owned()]);
+            fonts.families.insert(
+                FontFamily::Name("wb-mono".into()),
+                vec!["wb-mono".to_owned()],
+            );
         }
         None => mono_ok = false,
     }
@@ -189,4 +193,3 @@ pub fn mono(tamanho: f32) -> FontId {
 pub fn mono_bold(tamanho: f32) -> FontId {
     FontId::new(tamanho, FontFamily::Name("wb-mono-bold".into()))
 }
-

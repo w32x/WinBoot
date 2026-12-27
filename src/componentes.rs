@@ -2,9 +2,7 @@
 //! Primitivos da casa: superficies preenchidas, raio uniforme de 8 px, acento
 //! ambar na acao principal, controles sem contorno e glifos desenhados a mao.
 
-use egui::{
-    Color32, CursorIcon, FontId, Id, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
+use egui::{Color32, CursorIcon, FontId, Id, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::icones::{self, Glifo};
 use crate::tema;
@@ -22,13 +20,12 @@ pub fn tint(cor: Color32, alfa: f32) -> Color32 {
 /// Interpolacao linear entre duas cores (preserva o alfa da primeira).
 fn misturar(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_unmultiplied(
-        m(a.r(), b.r()),
-        m(a.g(), b.g()),
-        m(a.b(), b.b()),
-        a.a(),
-    )
+    let m = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), a.a())
 }
 
 /// Centro vertical do desenho real dos glifos dentro da galley. O layout do
@@ -173,9 +170,9 @@ fn pintar_botao(
 
 /// Largura natural de um botao pequeno com o texto dado.
 pub fn largura_botao_pequeno(ui: &Ui, texto: &str) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(texto.to_owned(), tema::semibold(12.0), tema::rotulo());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(texto.to_owned(), tema::semibold(12.0), tema::rotulo());
     (galley.size().x + 11.0 * 2.0).ceil()
 }
 
@@ -189,7 +186,9 @@ pub fn botao_em(
     habilitado: bool,
 ) -> Response {
     let (_, _, text) = estilo_pill(tipo, habilitado);
-    let galley = ui.painter().layout_no_wrap(texto.to_owned(), tema::semibold(12.0), text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(texto.to_owned(), tema::semibold(12.0), text);
     let sense = if habilitado {
         Sense::click()
     } else {
