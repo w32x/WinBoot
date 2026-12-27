@@ -5,7 +5,7 @@
 <h1 align="center">WinBoot</h1>
 
 <p align="center">
-  Prepara unidade de boot ou de recuperação em WinPE, instala dual-boot e atualiza o Windows 11 a partir de uma ISO, chamando <code>diskpart</code>, <code>dism</code>, <code>7z</code> e <code>bcdedit</code> direto do binário.
+  Prepara uma unidade de boot em WinPE e atualiza o Windows 11 a partir de uma ISO, chamando <code>diskpart</code>, <code>dism</code>, <code>7z</code> e <code>bcdedit</code> direto do binário.
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ## O que é
 
-WinBoot faz três coisas no disco e no BCD: prepara uma unidade de boot (WinPE com o instalador) ou de recuperação (RAMDISK), instala o Windows em outra partição como dual-boot e roda o setup de uma ISO para atualizar a instalação atual. O backend chama `diskpart`, `dism`, `7z.exe` e `bcdedit` direto por `Command`, sem `.cmd` intermediário.
+WinBoot faz duas coisas no disco e no BCD: prepara uma unidade de boot em WinPE com o instalador e roda o setup de uma ISO para atualizar a instalação atual. O backend chama `diskpart`, `dism`, `7z.exe` e `bcdedit` direto por `Command`, sem `.cmd` intermediário.
 
 O manifesto do executável é `requireAdministrator`. Sem o UAC, `diskpart`, DISM e `bcdedit` não fazem nada, então a elevação é pedida já na abertura.
 
@@ -27,15 +27,14 @@ O manifesto do executável é `requireAdministrator`. Sem o UAC, `diskpart`, DIS
 
 | Operação | O que acontece |
 | --- | --- |
-| **Criar unidade de boot** | Reduz uma partição, formata em NTFS e atribui a letra com `diskpart`. No modo instalador, extrai a ISO e as ferramentas do DISM com 7-Zip e grava o `Autounattend.xml`; no modo recuperação, reserva de 28.896 MB a 33.024 MB para a imagem e registra a entrada RAMDISK no BCD. |
-| **Dual-boot** | Monta a ISO pela API nativa do Windows (`virtdisk.dll`, sem PowerShell) e aplica a edição 1 da imagem (`install.wim`, `.esd` ou `.swm`) com `dism` em outra partição; registra a entrada no BCD com `bcdedit` (`displayorder`, timeout de 30 s). O volume do Windows em uso não pode ser escolhido como destino. |
-| **Atualizar Windows** | Executa o setup da ISO escolhida com os requisitos do Windows 11 contornados: grava um `Autounattend.xml` próprio ou copia o informado. |
+| **Criar unidade de boot** | Reduz uma partição, formata em NTFS e atribui a letra com `diskpart`, extrai a ISO e as ferramentas do DISM com 7-Zip, grava o `Autounattend.xml` e registra a entrada WinPE no BCD. |
+| **Atualizar Windows** | Monta a ISO pela API nativa do Windows (`virtdisk.dll`, sem PowerShell) e executa o setup da ISO escolhida com os requisitos do Windows 11 contornados: grava um `Autounattend.xml` próprio ou copia o informado. |
 
 ## Como usar
 
 1. Abra o `WinBoot.exe` e aceite o UAC.
 2. Tenha em mãos a ISO do Windows 11.
-3. Escolha a operação, selecione a ISO e a partição no seletor de discos (volumes fixos detectados na hora, com rótulo, disco físico, sistema de arquivos, barra de uso e espaço livre) e execute. No Dual-boot o volume do Windows atual aparece bloqueado; para instalar em dual-boot com só um volume, crie antes uma partição livre no Gerenciamento de Disco. O resultado da operação aparece no rodapé do app.
+3. Escolha a operação, selecione a ISO e a partição no seletor de discos (volumes fixos detectados na hora, com rótulo, disco físico, sistema de arquivos, barra de uso e espaço livre) e execute. O resultado da operação aparece no rodapé do app.
 4. **Dependências**: o app procura a pasta `deps` na pasta do executável e até seis níveis acima; se não achar, procura em `C:\Program Files\7-Zip`. Ela precisa conter:
 
    | Arquivo | Função |
@@ -84,7 +83,7 @@ WinBoot/
 
 ## English
 
-WinBoot is a native Windows 11 tool in Rust and egui that creates WinPE boot or recovery drives, installs Windows 11 in dual-boot on another partition and runs the ISO setup to upgrade the current install, calling diskpart, DISM, 7-Zip and bcdedit directly from the binary. The manifest requires Administrator because those tools need UAC. See the Portuguese sections above for the full details.
+WinBoot is a native Windows 11 tool in Rust and egui that creates a WinPE boot drive with the Windows installer and runs the ISO setup to upgrade the current install, calling diskpart, DISM, 7-Zip and bcdedit directly from the binary. The manifest requires Administrator because those tools need UAC. See the Portuguese sections above for the full details.
 
 <p align="center">Feito por <a href="https://github.com/w32x">@w32x</a> · outros apps: <a href="https://github.com/w32x/ThermalStrike">ThermalStrike</a> · <a href="https://github.com/w32x/ByteClean">ByteClean</a> · <a href="https://github.com/w32x/OptiScaler">OptiScaler</a> · <a href="https://github.com/w32x/WinBoot">WinBoot</a> · <a href="https://w32x.github.io/">site</a></p>
 

@@ -14,7 +14,6 @@ use egui::{Color32, Context, Rect, SizeHint, TextureHandle, TextureOptions, Ui, 
 pub enum Glifo {
     Inicio,
     Disco,
-    Duplicar,
     Atualizar,
     Voltar,
     Seta,
@@ -22,7 +21,6 @@ pub enum Glifo {
     Documento,
     Midia,
     Check,
-    Relogio,
 }
 
 impl Glifo {
@@ -31,7 +29,6 @@ impl Glifo {
         match self {
             Self::Inicio => include_str!("../assets/icons/inicio.svg"),
             Self::Disco => include_str!("../assets/icons/disco.svg"),
-            Self::Duplicar => include_str!("../assets/icons/duplicar.svg"),
             Self::Atualizar => include_str!("../assets/icons/atualizar.svg"),
             Self::Voltar => include_str!("../assets/icons/voltar.svg"),
             Self::Seta => include_str!("../assets/icons/seta.svg"),
@@ -39,7 +36,6 @@ impl Glifo {
             Self::Documento => include_str!("../assets/icons/documento.svg"),
             Self::Midia => include_str!("../assets/icons/midia.svg"),
             Self::Check => include_str!("../assets/icons/check.svg"),
-            Self::Relogio => include_str!("../assets/icons/relogio.svg"),
         }
     }
 
@@ -47,7 +43,6 @@ impl Glifo {
         match self {
             Self::Inicio => "inicio",
             Self::Disco => "disco",
-            Self::Duplicar => "duplicar",
             Self::Atualizar => "atualizar",
             Self::Voltar => "voltar",
             Self::Seta => "seta",
@@ -55,7 +50,6 @@ impl Glifo {
             Self::Documento => "documento",
             Self::Midia => "midia",
             Self::Check => "check",
-            Self::Relogio => "relogio",
         }
     }
 }

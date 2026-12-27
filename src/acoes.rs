@@ -8,8 +8,8 @@ use std::process::Command;
 
 type Resultado<T> = Result<T, String>;
 
-/// `CREATE_NO_WINDOW`: processos de console (dism, diskpart, bcdedit, 7z,
-/// powershell) rodam sem abrir janela de terminal sobre o app.
+/// `CREATE_NO_WINDOW`: processos de console (dism, diskpart, bcdedit, 7z)
+/// rodam sem abrir janela de terminal sobre o app.
 fn ocultar_console(comando: &mut Command) {
     #[cfg(windows)]
     {
@@ -243,7 +243,6 @@ mod sistema {
             sobreposta: *mut c_void,
         ) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
-        fn SetVolumeLabelW(raiz: *const u16, rotulo: *const u16) -> i32;
         fn FormatMessageW(
             flags: u32,
             fonte: *const c_void,
@@ -365,12 +364,6 @@ mod sistema {
         } else {
             "winload.exe"
         }
-    }
-
-    pub fn definir_rotulo(letra: &str, rotulo: &str) -> bool {
-        let raiz = utf16(&format!("{}\\", letra));
-        let texto = utf16(rotulo);
-        unsafe { SetVolumeLabelW(raiz.as_ptr(), texto.as_ptr()) != 0 }
     }
 
     /// Texto do erro Win32 devolvido por `FormatMessageW` (vazio se não houver).
@@ -768,18 +761,6 @@ fn letra_nova_com_rotulo(antes: &[String], rotulo: &str) -> Resultado<String> {
     Err(format!("nenhum volume fixo novo com o rótulo {}", rotulo))
 }
 
-fn definir_rotulo(letra: &str, rotulo: &str) -> bool {
-    #[cfg(windows)]
-    {
-        !rotulo.is_empty() && sistema::definir_rotulo(letra, rotulo)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (letra, rotulo);
-        false
-    }
-}
-
 /// Metadados da imagem lidos de `dism /Get-ImageInfo /index:1`.
 #[derive(Default)]
 struct ImagemInfo {
@@ -830,39 +811,6 @@ fn informacoes_imagem(caminho: &Path) -> ImagemInfo {
     )
     .unwrap_or_default();
     parse_informacoes_imagem(&texto)
-}
-
-/// Argumentos de `dism /Apply-Image`. `destino` é a letra com dois-pontos
-/// (`D:`) e `/ApplyDir` exige exatamente uma barra depois deles: `D:\`.
-fn argumentos_apply(arquivo: &str, swm: bool, destino: &str) -> Vec<String> {
-    let mut argumentos = vec![
-        "/Apply-Image".to_string(),
-        format!("/ImageFile:{}", arquivo),
-    ];
-    if swm {
-        let entrada = Path::new(arquivo);
-        let padrao = format!(
-            "{}\\{}*.swm",
-            entrada.parent().unwrap_or(Path::new(".")).display(),
-            entrada.file_stem().unwrap_or_default().to_string_lossy()
-        );
-        argumentos.push(format!("/SWMFile:{}", padrao));
-    }
-    argumentos.push("/Index:1".into());
-    argumentos.push(format!("/ApplyDir:{}\\", destino.trim_end_matches('\\')));
-    argumentos
-}
-
-/// Rótulo do volume no formato do `winboot.cmd`: as duas primeiras palavras do
-/// nome da edição ("Windows 11 Pro" vira "Windows 11"), no máximo 32 caracteres.
-fn rotulo_curto(nome: &str) -> String {
-    nome.split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(32)
-        .collect()
 }
 
 /// O Windows Setup só lê `Autounattend.xml` na raiz da mídia. Grava com esse
@@ -919,15 +867,6 @@ fn gravar_unattend(letra: &str, arquitetura: &str) -> Resultado<()> {
 /// sufixo, sem repetir `{ramdiskoptions}`).
 fn ramdisk_de(letra: &str) -> String {
     format!("[{}]\\sources\\boot.wim,{{ramdiskoptions}}", letra)
-}
-
-/// Descrição da entrada de boot, igual à do `winboot.cmd`.
-fn descricao_bcd(modo: &str) -> &'static str {
-    if modo == "R" {
-        "Imagem de Recuperação"
-    } else {
-        "Instalação do Windows"
-    }
 }
 
 fn extrair(sete: &Path, arquivo: &Path, destino: &str) -> Resultado<()> {
@@ -1024,19 +963,15 @@ fn configurar_bcd_ramdisk(letra: &str, nome: &str) -> Resultado<String> {
     Ok(identificador)
 }
 
-/// Opção 1 do WINBOOT: reduz a partição, prepara WinPE/recuperação e registra o boot.
-pub fn criar(modo: &str, particao: &str, iso: &str, unattend: Option<&str>) -> Resultado<String> {
+/// Opção 1 do WINBOOT: reduz a partição, prepara o WinPE e registra o boot.
+pub fn criar(particao: &str, iso: &str, unattend: Option<&str>) -> Resultado<String> {
     let imagem = Path::new(iso);
     if !imagem.is_file() {
         return Err(format!("ISO não encontrada: {}", iso));
     }
     let origem = unidade(particao);
     let tamanho = tamanho_mb(imagem)?;
-    let (minimo, desejado) = if modo == "R" {
-        (28896u64, 33024u64)
-    } else {
-        (tamanho + 6144, tamanho + 8192)
-    };
+    let (minimo, desejado) = (tamanho + 6144, tamanho + 8192);
 
     let antes = letras_fixas();
     diskpart(&format!(
@@ -1091,31 +1026,11 @@ pub fn criar(modo: &str, particao: &str, iso: &str, unattend: Option<&str>) -> R
     }
     copiar_unattend(&letra, unattend)?;
 
-    let identificador = configurar_bcd_ramdisk(&letra, descricao_bcd(modo))?;
+    let identificador = configurar_bcd_ramdisk(&letra, "Instalação do Windows")?;
     Ok(format!(
         "Unidade {} preparada. Entrada BCD {} registrada.",
         letra, identificador
     ))
-}
-
-/// Volume do Windows em execução (`%SystemDrive%`, ex.: `C:`).
-pub fn volume_sistema() -> String {
-    unidade(&std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()))
-}
-
-/// O dual-boot não pode aplicar a imagem sobre o volume em execução: o DISM
-/// sobrescreveria o próprio Windows (o `winboot.cmd` também recusa
-/// `%HOMEDRIVE%`). Só outra partição pode ser destino.
-pub fn validar_destino_dual(particao: &str) -> Resultado<()> {
-    let destino = unidade(particao);
-    let sistema = volume_sistema();
-    if destino.eq_ignore_ascii_case(&sistema) {
-        return Err(format!(
-            "o volume do Windows atual ({}) não pode ser destino do dual-boot: escolha outra partição (se só houver {}, crie uma nova partição antes)",
-            sistema, sistema
-        ));
-    }
-    Ok(())
 }
 
 /// ISO anexada pela API nativa (`virtdisk.dll`). Desmonta sozinha no Drop e
@@ -1147,107 +1062,6 @@ impl IsoMontada {
     fn letra(&self) -> &str {
         &self.letra
     }
-}
-
-/// Opção 2 do WINBOOT: aplica a imagem em outra partição e cria a entrada de boot.
-pub fn instalar(particao: &str, imagem: &str, unattend: Option<&str>) -> Resultado<String> {
-    let origem = Path::new(imagem);
-    if !origem.is_file() {
-        return Err(format!("Imagem não encontrada: {}", imagem));
-    }
-    let destino = unidade(particao);
-    validar_destino_dual(&destino)?;
-    let iso_montada = if origem
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("iso"))
-        == Some(true)
-    {
-        Some(IsoMontada::montar(origem)?)
-    } else {
-        None
-    };
-
-    let resultado = (|| -> Resultado<String> {
-        let (arquivo, swm) = match &iso_montada {
-            Some(iso) => {
-                let letra = iso.letra();
-                let fontes = format!("{}\\sources", letra);
-                let escolhido = ["install.esd", "install.wim", "install.swm"]
-                    .iter()
-                    .map(|nome| Path::new(&fontes).join(nome))
-                    .find(|caminho| caminho.is_file())
-                    .ok_or("ISO não contém install.wim/esd/swm")?;
-                let swm = escolhido
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("swm"))
-                    .unwrap_or(false);
-                (escolhido.to_string_lossy().to_string(), swm)
-            }
-            None => (imagem.to_string(), false),
-        };
-
-        let argumentos = argumentos_apply(&arquivo, swm, &destino);
-        executar("dism", &argumentos)?;
-        copiar_unattend(&destino, unattend)?;
-
-        let info = informacoes_imagem(Path::new(&arquivo));
-        let titulo = if info.nome.is_empty() {
-            "Windows".to_string()
-        } else {
-            info.nome.clone()
-        };
-        let saida = executar(
-            "bcdedit",
-            &[
-                "/create".into(),
-                "/d".into(),
-                titulo.clone(),
-                "/application".into(),
-                "OSLOADER".into(),
-            ],
-        )?;
-        let identificador = guid(&saida)?;
-        let configurado = (|| -> Resultado<()> {
-            for (chave, valor) in [
-                ("device", format!("partition={}", destino)),
-                ("path", format!("\\Windows\\System32\\{}", firmware())),
-                ("osdevice", format!("partition={}", destino)),
-                ("systemroot", r"\Windows".into()),
-            ] {
-                executar(
-                    "bcdedit",
-                    &["/set".into(), identificador.clone(), chave.into(), valor],
-                )?;
-            }
-            executar(
-                "bcdedit",
-                &[
-                    "/displayorder".into(),
-                    identificador.clone(),
-                    "/addlast".into(),
-                ],
-            )?;
-            executar("bcdedit", &["/timeout".into(), "30".into()])?;
-            Ok(())
-        })();
-        if let Err(erro) = configurado {
-            let _ = executar(
-                "bcdedit",
-                &["/delete".into(), identificador.clone(), "/f".into()],
-            );
-            return Err(erro);
-        }
-        definir_rotulo(&destino, &rotulo_curto(&titulo));
-        Ok(format!(
-            "Windows aplicado em {}. Entrada BCD {} registrada ({}).",
-            destino, identificador, titulo
-        ))
-    })();
-
-    // `iso_montada` é desanexada no Drop, ao sair da função (sucesso ou erro).
-    resultado
 }
 
 /// Opção 4 do WINBOOT: atualiza o Windows instalado com a ISO escolhida.
@@ -1354,34 +1168,9 @@ mod testes {
     }
 
     #[test]
-    fn descricao_segue_o_modo() {
-        assert_eq!(descricao_bcd("R"), "Imagem de Recuperação");
-        assert_eq!(descricao_bcd("I"), "Instalação do Windows");
-        assert_eq!(descricao_bcd("A"), "Instalação do Windows");
-    }
-
-    #[test]
     fn unidade_normaliza_letra() {
         assert_eq!(unidade("c:\\"), "C:");
         assert_eq!(unidade("E:"), "E:");
-    }
-
-    #[test]
-    fn applydir_tem_uma_barra() {
-        let argumentos = argumentos_apply("D:\\sources\\install.wim", false, "C:");
-        assert!(argumentos.contains(&"/ApplyDir:C:\\".to_string()));
-        assert!(!argumentos.iter().any(|arg| arg.contains("::")));
-        assert!(argumentos.contains(&"/ImageFile:D:\\sources\\install.wim".to_string()));
-        assert!(argumentos.contains(&"/Index:1".to_string()));
-        assert!(!argumentos.iter().any(|arg| arg.starts_with("/SWMFile:")));
-
-        let swm = argumentos_apply("D:\\sources\\install.swm", true, "D:");
-        assert!(swm.contains(&"/SWMFile:D:\\sources\\install*.swm".to_string()));
-        assert!(swm.contains(&"/ApplyDir:D:\\".to_string()));
-
-        // Destino já com barra não duplica a barra.
-        let com_barra = argumentos_apply("E:\\x.wim", false, "F:\\");
-        assert!(com_barra.contains(&"/ApplyDir:F:\\".to_string()));
     }
 
     #[test]
@@ -1406,7 +1195,6 @@ Edition : Professional\r\n";
         // Nao pega o Version do cabecalho do proprio DISM.
         assert_eq!(info.versao, "10.0.19041");
         assert_eq!(info.arquitetura, "x64");
-        assert_eq!(rotulo_curto(&info.nome), "Windows 10");
     }
 
     #[test]
@@ -1415,13 +1203,6 @@ Edition : Professional\r\n";
         assert!(info.nome.is_empty());
         assert!(info.versao.is_empty());
         assert!(info.arquitetura.is_empty());
-    }
-
-    #[test]
-    fn rotulo_curto_usa_duas_palavras() {
-        assert_eq!(rotulo_curto("Windows 11 Pro"), "Windows 11");
-        assert_eq!(rotulo_curto("Windows 11"), "Windows 11");
-        assert_eq!(rotulo_curto("  "), "");
     }
 
     #[test]
@@ -1444,19 +1225,6 @@ Edition : Professional\r\n";
         assert_eq!(letra_nova(&antes, &depois), Some("E:".to_string()));
         assert_eq!(letra_nova(&antes, &antes), None);
         assert_eq!(letra_nova(&[], &["D:".to_string()]), Some("D:".to_string()));
-    }
-
-    #[test]
-    fn dual_recusa_volume_do_sistema() {
-        let sistema = volume_sistema();
-        let erro = validar_destino_dual(&sistema).expect_err("volume do sistema deve ser recusado");
-        assert!(
-            erro.contains("não pode ser destino do dual-boot"),
-            "{}",
-            erro
-        );
-        let outra = if sistema == "C:" { "D:" } else { "C:" };
-        assert!(validar_destino_dual(outra).is_ok());
     }
 
     #[test]

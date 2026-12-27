@@ -48,7 +48,7 @@ fn main() {
 fn manifesto_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity type="win32" name="WinBoot" version="1.1.3.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="WinBoot" version="1.2.0.0" processorArchitecture="*"/>
   <asmv3:application>
     <asmv3:windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>

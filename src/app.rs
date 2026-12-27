@@ -20,20 +20,18 @@ use crate::tema::{self, *};
 enum Secao {
     Inicio,
     Criar,
-    Dual,
     Atualizar,
 }
 
 impl Secao {
-    fn todas() -> [Self; 4] {
-        [Self::Inicio, Self::Criar, Self::Dual, Self::Atualizar]
+    fn todas() -> [Self; 3] {
+        [Self::Inicio, Self::Criar, Self::Atualizar]
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::Inicio => "Visão geral",
             Self::Criar => "Criar unidade de boot",
-            Self::Dual => "Dual-boot",
             Self::Atualizar => "Atualizar Windows",
         }
     }
@@ -42,7 +40,6 @@ impl Secao {
         match self {
             Self::Inicio => "Visão geral",
             Self::Criar => "Criar unidade",
-            Self::Dual => "Dual-boot",
             Self::Atualizar => "Atualizar",
         }
     }
@@ -51,18 +48,14 @@ impl Secao {
         match self {
             Self::Inicio => Glifo::Inicio,
             Self::Criar => Glifo::Disco,
-            Self::Dual => Glifo::Duplicar,
             Self::Atualizar => Glifo::Atualizar,
         }
     }
 
     fn resumo(self) -> &'static str {
         match self {
-            Self::Inicio => "Três operações sobre o disco e o inicializador do sistema.",
-            Self::Criar => {
-                "Reduz uma partição e prepara WinPE ou recuperação com boot por RAMDISK."
-            }
-            Self::Dual => "Aplica uma imagem do Windows em outra partição e registra o boot.",
+            Self::Inicio => "Duas operações sobre o disco e o instalador do Windows.",
+            Self::Criar => "Reduz uma partição e prepara um WinPE com o instalador do Windows.",
             Self::Atualizar => "Roda o setup da ISO com os requisitos do Windows 11 contornados.",
         }
     }
@@ -73,47 +66,12 @@ impl Secao {
             Self::Criar => &[
                 "Reduz, formata em NTFS e atribui letra via diskpart.",
                 "Extrai a ISO e as ferramentas DISM com 7-Zip.",
-                "Grava Autounattend.xml e registra a entrada RAMDISK no BCD.",
-            ],
-            Self::Dual => &[
-                "Monta ISOs e localiza install.wim, install.esd ou install.swm.",
-                "Aplica a edição 1 com DISM /Apply-Image.",
-                "Cria a entrada OSLOADER com a letra da partição escolhida.",
             ],
             Self::Atualizar => &[
                 "Monta a ISO e localiza setup.exe ou setupprep.exe.",
                 "Ajusta EditionID, ProductName e HwReqChkVars.",
                 "Desmonta a imagem e remove C:\\$WINDOWS.~BT ao terminar.",
             ],
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Modo {
-    Recuperacao,
-    Instalador,
-}
-
-impl Modo {
-    fn curto(self) -> &'static str {
-        match self {
-            Self::Recuperacao => "RECUPERAÇÃO",
-            Self::Instalador => "INSTALADOR",
-        }
-    }
-
-    fn detalhe(self) -> &'static str {
-        match self {
-            Self::Recuperacao => "Reserva 28.896 MB a 33.024 MB para a imagem de recuperação.",
-            Self::Instalador => "Dimensiona a partição como ISO + 6 GB a 8 GB.",
-        }
-    }
-
-    fn codigo(self) -> &'static str {
-        match self {
-            Self::Recuperacao => "R",
-            Self::Instalador => "I",
         }
     }
 }
@@ -141,12 +99,6 @@ impl Aviso {
 
 enum Trabalho {
     Criar {
-        modo: String,
-        particao: String,
-        imagem: String,
-        unattend: Option<String>,
-    },
-    Dual {
         particao: String,
         imagem: String,
         unattend: Option<String>,
@@ -160,16 +112,10 @@ impl Trabalho {
     fn executar(self) -> Result<String, String> {
         match self {
             Trabalho::Criar {
-                modo,
                 particao,
                 imagem,
                 unattend,
-            } => acoes::criar(&modo, &particao, &imagem, unattend.as_deref()),
-            Trabalho::Dual {
-                particao,
-                imagem,
-                unattend,
-            } => acoes::instalar(&particao, &imagem, unattend.as_deref()),
+            } => acoes::criar(&particao, &imagem, unattend.as_deref()),
             Trabalho::Atualizar { imagem } => acoes::atualizar(&imagem),
         }
     }
@@ -177,7 +123,6 @@ impl Trabalho {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TipoCampo {
-    Modo,
     Particao,
     Imagem,
     Unattend,
@@ -193,10 +138,9 @@ struct LinhaCampo {
 }
 
 enum Acao {
-    Modo(Modo),
-    EscolherParticao,
-    EscolherImagem,
-    EscolherUnattend,
+    Particao,
+    Imagem,
+    Unattend,
 }
 
 #[derive(Default)]
@@ -207,7 +151,6 @@ struct EstadoSeletor {
 
 pub struct WinBootApp {
     secao: Secao,
-    modo: Modo,
     particao: String,
     imagem: String,
     unattend: String,
@@ -222,7 +165,6 @@ impl WinBootApp {
     pub fn new() -> Self {
         Self {
             secao: Secao::Inicio,
-            modo: Modo::Recuperacao,
             particao: String::new(),
             imagem: String::new(),
             unattend: String::new(),
@@ -297,32 +239,14 @@ impl WinBootApp {
     fn pronto(&self, secao: Secao) -> bool {
         match secao {
             Secao::Inicio => false,
-            Secao::Criar | Secao::Dual => !self.particao.is_empty() && !self.imagem.is_empty(),
+            Secao::Criar => !self.particao.is_empty() && !self.imagem.is_empty(),
             Secao::Atualizar => !self.imagem.is_empty(),
         }
-    }
-
-    /// Troca de seção; ao entrar no Dual-boot, um destino que seja o volume do
-    /// Windows atual é descartado para obrigar a escolher outra partição.
-    fn definir_secao(&mut self, secao: Secao) {
-        if secao == Secao::Dual
-            && !self.particao.is_empty()
-            && acoes::validar_destino_dual(&self.particao).is_err()
-        {
-            self.particao.clear();
-        }
-        self.secao = secao;
     }
 
     fn iniciar(&mut self, secao: Secao) {
         if self.trabalho.is_some() {
             return;
-        }
-        if secao == Secao::Dual && !self.particao.is_empty() {
-            if let Err(erro) = acoes::validar_destino_dual(&self.particao) {
-                self.aviso = Some(Aviso::Erro(format!("Falha: {erro}")));
-                return;
-            }
         }
         if !self.pronto(secao) {
             self.aviso = Some(Aviso::Erro(
@@ -337,12 +261,6 @@ impl WinBootApp {
         };
         let trabalho = match secao {
             Secao::Criar => Trabalho::Criar {
-                modo: self.modo.codigo().into(),
-                particao: self.particao.clone(),
-                imagem: self.imagem.clone(),
-                unattend,
-            },
-            Secao::Dual => Trabalho::Dual {
                 particao: self.particao.clone(),
                 imagem: self.imagem.clone(),
                 unattend,
@@ -432,16 +350,6 @@ impl WinBootApp {
     fn linhas(&self, secao: Secao) -> Vec<LinhaCampo> {
         let mut linhas = Vec::new();
         if secao == Secao::Criar {
-            linhas.push(LinhaCampo {
-                glifo: Glifo::Relogio,
-                rotulo: "MODO",
-                valor: self.modo.detalhe().into(),
-                vazio: "",
-                dica: self.modo.detalhe().into(),
-                tipo: TipoCampo::Modo,
-            });
-        }
-        if secao == Secao::Criar || secao == Secao::Dual {
             linhas.push(self.linha_particao());
         }
         linhas.push(LinhaCampo {
@@ -460,7 +368,7 @@ impl WinBootApp {
             dica: self.imagem.clone(),
             tipo: TipoCampo::Imagem,
         });
-        if secao == Secao::Criar || secao == Secao::Dual {
+        if secao == Secao::Criar {
             linhas.push(LinhaCampo {
                 glifo: Glifo::Documento,
                 rotulo: "AUTOUNATTEND",
@@ -533,7 +441,7 @@ impl WinBootApp {
                 );
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                self.definir_secao(secao);
+                self.secao = secao;
             }
         }
     }
@@ -547,23 +455,20 @@ impl WinBootApp {
         let painter = ui.painter().clone();
 
         let g_sub = painter.layout_no_wrap(
-            "Unidade de boot, dual-boot e atualização do Windows.".into(),
+            "Unidade de boot e atualização do Windows.".into(),
             regular(14.0),
             rotulo_secundario(),
         );
         painter.galley(area.left_top(), g_sub, rotulo_secundario());
 
         let gap = 14.0;
-        let larg_card = ((largura - gap * 2.0) / 3.0).floor();
+        let larg_card = ((largura - gap) / 2.0).floor();
         let topo = area.top() + 36.0;
         let base_status = area.bottom() - 36.0;
         let alt_card = (base_status - 20.0 - topo).clamp(190.0, 252.0);
 
         let mut escolhida: Option<Secao> = None;
-        for (indice, secao) in [Secao::Criar, Secao::Dual, Secao::Atualizar]
-            .into_iter()
-            .enumerate()
-        {
+        for (indice, secao) in [Secao::Criar, Secao::Atualizar].into_iter().enumerate() {
             let x = area.left() + indice as f32 * (larg_card + gap);
             let rect = Rect::from_min_size(egui::pos2(x, topo), Vec2::new(larg_card, alt_card));
             let resp = ui.interact(rect, ui.id().with(("card", indice)), Sense::click());
@@ -627,7 +532,7 @@ impl WinBootApp {
             }
         }
         if let Some(secao) = escolhida {
-            self.definir_secao(secao);
+            self.secao = secao;
         }
 
         self.desenhar_status(ui, area, area.width());
@@ -746,119 +651,54 @@ impl WinBootApp {
 
             let x_controle = rect_linha.left() + 44.0 + 160.0;
             let cy = rect_linha.center().y;
-            match linha.tipo {
-                TipoCampo::Modo => {
-                    let lb_r = componentes::largura_botao_pequeno(ui, Modo::Recuperacao.curto());
-                    let lb_i = componentes::largura_botao_pequeno(ui, Modo::Instalador.curto());
-                    let rect_r = Rect::from_min_size(
-                        egui::pos2(x_controle, cy - 15.0),
-                        Vec2::new(lb_r, 30.0),
+            let lb_sel = componentes::largura_botao_pequeno(ui, "SELECIONAR");
+            let rect_sel =
+                Rect::from_min_size(egui::pos2(x_controle, cy - 15.0), Vec2::new(lb_sel, 30.0));
+            let id = ui.id().with(("sel", indice));
+            if componentes::botao_em(
+                ui,
+                rect_sel,
+                id,
+                "SELECIONAR",
+                TipoBotao::Secundario,
+                !executando,
+            )
+            .clicked()
+            {
+                acao = Some(match linha.tipo {
+                    TipoCampo::Particao => Acao::Particao,
+                    TipoCampo::Imagem => Acao::Imagem,
+                    TipoCampo::Unattend => Acao::Unattend,
+                });
+            }
+            if ui.is_rect_visible(rect_linha) {
+                let x_valor = rect_sel.right() + 14.0;
+                let vazio = linha.valor.is_empty();
+                let texto = if vazio { linha.vazio } else { &linha.valor };
+                let cor = if vazio { rotulo_terciario() } else { rotulo() };
+                let g = texto_truncado(
+                    &painter,
+                    texto,
+                    mono(13.0),
+                    cor,
+                    rect_linha.right() - 16.0 - x_valor,
+                );
+                let largura_texto = g.size().x;
+                painter.galley(egui::pos2(x_valor, cy - centro_visual(&g)), g, cor);
+                if !linha.dica.is_empty() {
+                    let alvo = Rect::from_min_size(
+                        egui::pos2(x_valor, cy - 12.0),
+                        Vec2::new(largura_texto.max(8.0), 24.0),
                     );
-                    let rect_i = Rect::from_min_size(
-                        egui::pos2(rect_r.right() + 8.0, cy - 15.0),
-                        Vec2::new(lb_i, 30.0),
-                    );
-                    let r = componentes::botao_em(
-                        ui,
-                        rect_r,
-                        ui.id().with(("modo", 0)),
-                        Modo::Recuperacao.curto(),
-                        if self.modo == Modo::Recuperacao {
-                            TipoBotao::Primario
-                        } else {
-                            TipoBotao::Secundario
-                        },
-                        !executando,
-                    );
-                    if r.clicked() {
-                        acao = Some(Acao::Modo(Modo::Recuperacao));
-                    }
-                    let r = componentes::botao_em(
-                        ui,
-                        rect_i,
-                        ui.id().with(("modo", 1)),
-                        Modo::Instalador.curto(),
-                        if self.modo == Modo::Instalador {
-                            TipoBotao::Primario
-                        } else {
-                            TipoBotao::Secundario
-                        },
-                        !executando,
-                    );
-                    if r.clicked() {
-                        acao = Some(Acao::Modo(Modo::Instalador));
-                    }
-                    if ui.is_rect_visible(rect_linha) {
-                        let x_valor = rect_i.right() + 16.0;
-                        let g = texto_truncado(
-                            &painter,
-                            &linha.valor,
-                            regular(13.0),
-                            rotulo_secundario(),
-                            rect_linha.right() - 16.0 - x_valor,
-                        );
-                        painter.galley(
-                            egui::pos2(x_valor, cy - centro_visual(&g)),
-                            g,
-                            rotulo_secundario(),
-                        );
-                    }
-                }
-                _ => {
-                    let lb_sel = componentes::largura_botao_pequeno(ui, "SELECIONAR");
-                    let rect_sel = Rect::from_min_size(
-                        egui::pos2(x_controle, cy - 15.0),
-                        Vec2::new(lb_sel, 30.0),
-                    );
-                    let id = ui.id().with(("sel", indice));
-                    if componentes::botao_em(
-                        ui,
-                        rect_sel,
-                        id,
-                        "SELECIONAR",
-                        TipoBotao::Secundario,
-                        !executando,
-                    )
-                    .clicked()
-                    {
-                        acao = Some(match linha.tipo {
-                            TipoCampo::Particao => Acao::EscolherParticao,
-                            TipoCampo::Imagem => Acao::EscolherImagem,
-                            TipoCampo::Unattend => Acao::EscolherUnattend,
-                            TipoCampo::Modo => unreachable!(),
-                        });
-                    }
-                    if ui.is_rect_visible(rect_linha) {
-                        let x_valor = rect_sel.right() + 14.0;
-                        let vazio = linha.valor.is_empty();
-                        let texto = if vazio { linha.vazio } else { &linha.valor };
-                        let cor = if vazio { rotulo_terciario() } else { rotulo() };
-                        let g = texto_truncado(
-                            &painter,
-                            texto,
-                            mono(13.0),
-                            cor,
-                            rect_linha.right() - 16.0 - x_valor,
-                        );
-                        let largura_texto = g.size().x;
-                        painter.galley(egui::pos2(x_valor, cy - centro_visual(&g)), g, cor);
-                        if !linha.dica.is_empty() {
-                            let alvo = Rect::from_min_size(
-                                egui::pos2(x_valor, cy - 12.0),
-                                Vec2::new(largura_texto.max(8.0), 24.0),
-                            );
-                            ui.interact(alvo, ui.id().with(("valor", indice)), Sense::hover())
-                                .on_hover_text(&linha.dica);
-                        }
-                    }
+                    ui.interact(alvo, ui.id().with(("valor", indice)), Sense::hover())
+                        .on_hover_text(&linha.dica);
                 }
             }
         }
         match acao {
-            Some(Acao::Modo(modo)) => self.modo = modo,
-            Some(Acao::EscolherParticao) => self.abrir_seletor_discos(),
-            Some(Acao::EscolherImagem) => self.escolher_imagem(),
-            Some(Acao::EscolherUnattend) => self.escolher_unattend(),
+            Some(Acao::Particao) => self.abrir_seletor_discos(),
+            Some(Acao::Imagem) => self.escolher_imagem(),
+            Some(Acao::Unattend) => self.escolher_unattend(),
             None => {}
         }
 
@@ -939,7 +779,6 @@ impl WinBootApp {
         let volumes = self.discos.clone();
         let erro = self.discos_erro.clone();
         let atual = self.particao.clone();
-        let dual = self.secao == Secao::Dual;
         let mut rolagem = self.seletor.rolagem;
         let mut fechar = false;
         let mut escolha: Option<String> = None;
@@ -958,13 +797,9 @@ impl WinBootApp {
         ));
         let g_titulo =
             painter_medida.layout_no_wrap("Selecionar disco".into(), display(19.0), rotulo());
-        let subtitulo = if dual {
-            "Volumes fixos detectados neste computador. O volume do Windows atual não pode ser destino do dual-boot."
-        } else {
-            "Volumes fixos detectados neste computador. Escolha a partição usada na operação."
-        };
         let g_sub = painter_medida.layout(
-            subtitulo.into(),
+            "Volumes fixos detectados neste computador. Escolha a partição usada na operação."
+                .into(),
             regular(12.5),
             rotulo_secundario(),
             largura_interna,
@@ -1061,28 +896,17 @@ impl WinBootApp {
                                 && rect_item.top() < rect_lista.bottom()
                             {
                                 let id_item = ui.id().with(("disco-item", indice));
-                                let bloqueado = dual && vol.sistema;
                                 let resp = ui
                                     .interact(
                                         rect_item.intersect(rect_lista),
                                         id_item,
-                                        if bloqueado {
-                                            Sense::hover()
-                                        } else {
-                                            Sense::click()
-                                        },
-                                    );
-                                let resp = if bloqueado {
-                                    resp.on_hover_text(
-                                        "O volume do Windows atual não pode ser destino do dual-boot.",
+                                        Sense::click(),
                                     )
-                                } else {
-                                    resp.on_hover_cursor(CursorIcon::PointingHand)
-                                };
+                                    .on_hover_cursor(CursorIcon::PointingHand);
                                 let selecionado = atual == vol.letra;
-                                let sobre = resp.hovered() && !bloqueado;
+                                let sobre = resp.hovered();
                                 if ui.is_rect_visible(rect_item) {
-                                    let marcado = selecionado && !bloqueado;
+                                    let marcado = selecionado;
                                     let fundo = if marcado {
                                         tint(amarelo(), 0.10)
                                     } else if sobre {
@@ -1107,13 +931,7 @@ impl WinBootApp {
                                         StrokeKind::Inside,
                                     );
 
-                                    let cor_letra = if bloqueado {
-                                        rotulo_terciario()
-                                    } else if selecionado {
-                                        amarelo()
-                                    } else {
-                                        rotulo()
-                                    };
+                                    let cor_letra = if selecionado { amarelo() } else { rotulo() };
                                     let g_letra = painter_lista.layout_no_wrap(
                                         vol.letra.clone(),
                                         display(22.0),
@@ -1136,7 +954,7 @@ impl WinBootApp {
                                     } else {
                                         vol.rotulo.clone()
                                     };
-                                    let cor_nome = if bloqueado || vol.rotulo.is_empty() {
+                                    let cor_nome = if vol.rotulo.is_empty() {
                                         rotulo_secundario()
                                     } else {
                                         rotulo()
@@ -1155,37 +973,24 @@ impl WinBootApp {
                                         cor_nome,
                                     );
                                     if vol.sistema {
-                                        let cor_selo = if bloqueado {
-                                            rotulo_terciario()
-                                        } else {
-                                            amarelo()
-                                        };
                                         let g_selo = painter_lista.layout_no_wrap(
                                             "SISTEMA".into(),
                                             mono_bold(9.5),
-                                            cor_selo,
+                                            amarelo(),
                                         );
                                         let px = x + g_nome.size().x + 10.0;
                                         let selo = Rect::from_min_size(
                                             egui::pos2(px, y1 + 3.0),
                                             Vec2::new(g_selo.size().x + 12.0, 15.0),
                                         );
-                                        painter_lista.rect_filled(
-                                            selo,
-                                            5,
-                                            if bloqueado {
-                                                tint(separador(), 0.5)
-                                            } else {
-                                                tint(amarelo(), 0.16)
-                                            },
-                                        );
+                                        painter_lista.rect_filled(selo, 5, tint(amarelo(), 0.16));
                                         painter_lista.galley(
                                             egui::pos2(
                                                 selo.left() + 6.0,
                                                 selo.center().y - centro_visual(&g_selo),
                                             ),
                                             g_selo,
-                                            cor_selo,
+                                            amarelo(),
                                         );
                                     }
                                     if marcado && rect_lista.contains_rect(rect_item) {
@@ -1262,7 +1067,7 @@ impl WinBootApp {
                                         rotulo_secundario(),
                                     );
                                 }
-                                if !bloqueado && resp.clicked() {
+                                if resp.clicked() {
                                     escolha = Some(vol.letra.clone());
                                 }
                             }
@@ -1424,10 +1229,7 @@ impl eframe::App for WinBootApp {
                 self.secao = Secao::Inicio;
             }
         }
-        if matches!(self.secao, Secao::Criar | Secao::Dual)
-            && self.discos.is_none()
-            && self.discos_erro.is_none()
-        {
+        if self.secao == Secao::Criar && self.discos.is_none() && self.discos_erro.is_none() {
             self.carregar_discos();
         }
         let area = ui.max_rect();
